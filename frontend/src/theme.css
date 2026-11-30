@@ -1,0 +1,61 @@
+/* App colour tokens. Pages use these as var(--name) so light/dark mode swaps in one place.
+   Light mode is the default; dark mode follows the OS unless the user picks with the toggle
+   (App sets data-theme="light" or "dark" on <html>). */
+
+:root {
+  color-scheme: light;
+  --bg: #f4f3fb;            /* soft lavender page background */
+  --surface: #ffffff;       /* cards */
+  --surface-2: #f8f7fd;     /* table headers, inner boxes */
+  --border: #e6e3f3;
+  --text: #0f172a;
+  --text-2: #475569;
+  --text-3: #64748b;
+  --accent-soft: #eef2ff;   /* light purple tint behind icons and badges */
+
+  /* Sidebar is dark in both modes */
+  --sidebar: #1e1b4b;
+  --sidebar-text: #c7d2fe;
+  --sidebar-muted: #8b8fc7;
+
+  /* Accent colours (same in both modes) */
+  --indigo: #6366f1;
+  --teal: #0d9488;
+  --amber: #d97706;
+  --coral: #e11d48;
+  --green: #16a34a;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0d0c18;
+    --surface: #17162a;
+    --surface-2: #1f1e35;
+    --border: #2c2a47;
+    --text: #eceaf7;
+    --text-2: #b9b6d0;
+    --text-3: #8d8aa8;
+    --accent-soft: rgba(129, 140, 248, 0.16);
+    --sidebar: #0f0e22;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0d0c18;
+  --surface: #17162a;
+  --surface-2: #1f1e35;
+  --border: #2c2a47;
+  --text: #eceaf7;
+  --text-2: #b9b6d0;
+  --text-3: #8d8aa8;
+  --accent-soft: rgba(129, 140, 248, 0.16);
+  --sidebar: #0f0e22;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+}

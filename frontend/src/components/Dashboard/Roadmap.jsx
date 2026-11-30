@@ -3,8 +3,8 @@ import { Box, Card, CardContent, Typography, Chip, Grid } from '@mui/material';
 import { motion } from 'framer-motion';
 import { Timeline as TimelineIcon } from '@mui/icons-material';
 
-const Roadmap = ({ analysis, cleanedData }) => {
-  const plans = {
+const Roadmap = ({ analysis, cleanedData, ai }) => {
+  const builtInPlans = {
     '30-Day Plan': [
       'Review competitor analysis and identify gaps',
       'Conduct technology assessment',
@@ -24,6 +24,9 @@ const Roadmap = ({ analysis, cleanedData }) => {
       'Achieve market leadership'
     ]
   };
+
+  // AI-written from the real data when available, else the built-in plan
+  const plans = ai?.roadmap && Object.keys(ai.roadmap).length ? ai.roadmap : builtInPlans;
 
   const phaseColors = {
     '30-Day Plan': '#ef4444',

@@ -7,7 +7,6 @@ import {
   Settings as SettingsIcon,
   People as PeopleIcon,
   AccountTree as AccountTreeIcon,
-  Timeline as TimelineIcon,
   TrendingUp as TrendingUpIcon
 } from '@mui/icons-material';
 
@@ -125,19 +124,12 @@ const KPICards = ({ data }) => {
       color: '#d946ef',
       subtitle: 'Sectors analyzed'
     },
-    { 
-      title: 'Projects Detected', 
-      value: data.projects || 0, 
-      icon: <TimelineIcon />, 
-      color: '#f43f5e',
-      subtitle: 'Case studies'
-    },
   ];
 
   return (
     <Grid container spacing={2} sx={{ mb: 3 }}>
       {kpis.map((kpi, index) => (
-        <Grid item xs={12} sm={6} md={4} key={index}>
+        <Grid item xs={12} sm={6} md={index < 3 ? 4 : 6} key={index}>  {/* 3 cards on top, 2 wider below */}
           <KpiCard {...kpi} />
         </Grid>
       ))}

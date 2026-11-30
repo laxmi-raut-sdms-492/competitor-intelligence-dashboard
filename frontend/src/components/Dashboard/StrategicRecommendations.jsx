@@ -3,11 +3,11 @@ import { Box, Card, CardContent, Typography, Chip, Grid } from '@mui/material';
 import { motion } from 'framer-motion';
 import { TrendingUp as TrendingUpIcon } from '@mui/icons-material';
 
-const StrategicRecommendations = ({ analysis, cleanedData }) => {
+const StrategicRecommendations = ({ analysis, cleanedData, ai }) => {
   const allServices = cleanedData?.flatMap(c => c.services || []) || [];
   const allTech = cleanedData?.flatMap(c => c.tech_stack || []) || [];
 
-  const recommendations = [
+  const builtInRecommendations = [
     {
       title: 'Adopt Emerging Technologies',
       reason: `${allTech.length} technologies identified across competitors`,
@@ -41,6 +41,9 @@ const StrategicRecommendations = ({ analysis, cleanedData }) => {
       description: 'Modernize technology stack for better performance'
     }
   ];
+
+  // AI-written from the real data when available, else the built-in text
+  const recommendations = ai?.recommendations?.length ? ai.recommendations : builtInRecommendations;
 
   const getPriorityColor = (priority) => {
     switch(priority?.toLowerCase()) {

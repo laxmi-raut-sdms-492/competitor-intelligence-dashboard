@@ -12,3 +12,6 @@ node_modules/
 
 # Environment
 .env
+
+# AI usage counter (daily free-tier allowance)
+backend/.llm_usage.json

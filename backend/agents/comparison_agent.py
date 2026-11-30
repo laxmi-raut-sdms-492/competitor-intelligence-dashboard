@@ -7,7 +7,9 @@ import json
 from typing import Dict, Any, List
 from datetime import datetime
 from collections import Counter
+import asyncio
 from .base_agent import BaseAgent
+from . import ai_compare, ai_strategy
 
 class ComparisonAgent(BaseAgent):
     def __init__(self):
@@ -30,6 +32,26 @@ class ComparisonAgent(BaseAgent):
             competitors = [self._create_empty_company("Unknown Competitor")]
         
         comparison = self._compare_safe(target, competitors)
+
+        # AI comparison (matches services/technologies by meaning).
+        # Replaces the exact-name lists when available; otherwise the lists above are used.
+        ai = await asyncio.to_thread(ai_compare.compare, target, competitors)
+        comparison["ai"] = bool(ai)
+        if ai:
+            svc, tech = comparison["service_comparison"], comparison["technology_comparison"]
+            svc["common_services"] = ai["services"]["common"]
+            svc["unique_to_target"] = ai["services"]["unique"]
+            svc["missing_from_target"] = [m["name"] for m in ai["services"]["missing"]]
+            svc["missing_details"] = ai["services"]["missing"]          # with which competitors offer each
+            svc["competitor_breakdown"] = ai["services"]["breakdown"]   # every competitor service, have / don't have
+            tech["common_technologies"] = ai["technologies"]["common"]
+            tech["unique_to_target"] = ai["technologies"]["unique"]
+            tech["missing_from_target"] = [m["name"] for m in ai["technologies"]["missing"]]
+            tech["missing_details"] = ai["technologies"]["missing"]
+
+        # AI strategy: overlap check + Fill / Defend / Ignore with next steps.
+        # No fixed fallback: when AI isn't available the page says so.
+        comparison["strategy"] = await asyncio.to_thread(ai_strategy.build, target, competitors, comparison)
         
         return {
             "comparison": comparison,
@@ -77,11 +99,6 @@ class ComparisonAgent(BaseAgent):
         # 6. Competitive Position
         competitive_position = self._calculate_position(target, competitors)
         
-        # 7. Recommendations
-        recommendations = self._generate_recommendations(
-            target, competitors, gap_analysis, competitive_position
-        )
-        
         return {
             "service_comparison": service_comparison,
             "technology_comparison": tech_comparison,
@@ -89,7 +106,6 @@ class ComparisonAgent(BaseAgent):
             "metrics_comparison": metrics_comparison,
             "gap_analysis": gap_analysis,
             "competitive_position": competitive_position,
-            "recommendations": recommendations
         }
     
     def _ensure_defaults(self, company: Dict) -> Dict:
@@ -131,7 +147,14 @@ class ComparisonAgent(BaseAgent):
             "common_services": list(common_services)[:10],
             "unique_to_target": list(unique_target)[:10],
             "missing_from_target": list(missing_from_target)[:10],
-            "competitor_services": competitor_services
+            "competitor_services": competitor_services,
+            # Every competitor service, marked whether you have it (exact-name match without AI)
+            "competitor_breakdown": [
+                {"name": comp.get("company", "Unknown"), "url": comp.get("url", ""),
+                 "services": [{"name": s, "you_have": s in target_services}
+                              for s in dict.fromkeys(comp.get("services", []))]}
+                for comp in competitors
+            ],
         }
     
     def _compare_technologies(self, target: Dict, competitors: List[Dict]) -> Dict:
@@ -311,72 +334,5 @@ class ComparisonAgent(BaseAgent):
             "ranking": f"{overall_score:.0f}% vs competitors"
         }
     
-    def _generate_recommendations(self, target: Dict, competitors: List[Dict], 
-                                  gaps: Dict, position: Dict) -> List[Dict]:
-        """Generate strategic recommendations"""
-        recommendations = []
-        
-        # Service recommendations
-        if gaps.get("service_gaps") and len(gaps["service_gaps"]) > 0:
-            recommendations.append({
-                "category": "Services",
-                "title": "Add Missing Services",
-                "description": f"Consider adding: {', '.join(gaps['service_gaps'][:3])}",
-                "priority": "High",
-                "impact": "High",
-                "reason": "These services are offered by competitors but not by you",
-                "missing": gaps["service_gaps"][:3]
-            })
-        
-        # Technology recommendations
-        if gaps.get("technology_gaps") and len(gaps["technology_gaps"]) > 0:
-            recommendations.append({
-                "category": "Technology",
-                "title": "Adopt New Technologies",
-                "description": f"Consider adopting: {', '.join(gaps['technology_gaps'][:3])}",
-                "priority": "High",
-                "impact": "Medium",
-                "reason": "These technologies are used by competitors but not by you",
-                "missing": gaps["technology_gaps"][:3]
-            })
-        
-        # Client recommendations
-        if gaps.get("client_gaps") and len(gaps["client_gaps"]) > 0:
-            recommendations.append({
-                "category": "Sales",
-                "title": "Target New Clients",
-                "description": f"Target clients: {', '.join(gaps['client_gaps'][:3])}",
-                "priority": "Medium",
-                "impact": "High",
-                "reason": "These clients work with competitors but not with you",
-                "missing": gaps["client_gaps"][:3]
-            })
-        
-        # Unique strengths
-        if gaps.get("unique_services") and len(gaps["unique_services"]) > 0:
-            recommendations.append({
-                "category": "Differentiation",
-                "title": "Leverage Unique Services",
-                "description": f"You offer unique services: {', '.join(gaps['unique_services'][:3])}",
-                "priority": "High",
-                "impact": "High",
-                "reason": "These services differentiate you from competitors",
-                "missing": []
-            })
-        
-        # Position-based recommendations
-        if position.get("position") == "Emerging Player":
-            recommendations.append({
-                "category": "Strategy",
-                "title": "Build Market Presence",
-                "description": "Focus on building market presence and awareness",
-                "priority": "High",
-                "impact": "High",
-                "reason": "As an emerging player, focus on visibility and credibility",
-                "missing": []
-            })
-        
-        return recommendations
-
 # Create instance
 comparison_agent = ComparisonAgent()

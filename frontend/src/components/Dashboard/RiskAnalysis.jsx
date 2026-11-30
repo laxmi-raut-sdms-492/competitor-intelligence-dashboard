@@ -3,7 +3,7 @@ import { Box, Card, CardContent, Typography, Chip, Grid } from '@mui/material';
 import { motion } from 'framer-motion';
 import { Warning as WarningIcon, Error as ErrorIcon, Info as InfoIcon } from '@mui/icons-material';
 
-const RiskAnalysis = ({ analysis, cleanedData }) => {
+const RiskAnalysis = ({ analysis, cleanedData, ai }) => {
   const allClients = cleanedData?.flatMap(c => c.clients?.names || []) || [];
   const clientCounts = {};
   allClients.forEach(c => {
@@ -14,7 +14,7 @@ const RiskAnalysis = ({ analysis, cleanedData }) => {
     .filter(([name, count]) => count > 1)
     .map(([name]) => name);
 
-  const risks = [
+  const builtInRisks = [
     {
       title: 'Client Concentration Risk',
       description: `${sharedClients.length} clients are shared across multiple competitors`,
@@ -37,6 +37,9 @@ const RiskAnalysis = ({ analysis, cleanedData }) => {
       recommendation: cleanedData?.length > 3 ? 'Differentiate or expand to new markets' : 'Capture market share early'
     }
   ];
+
+  // AI-written from the real data when available, else the built-in text
+  const risks = ai?.risks?.length ? ai.risks : builtInRisks;
 
   const getSeverityColor = (severity) => {
     switch(severity?.toLowerCase()) {

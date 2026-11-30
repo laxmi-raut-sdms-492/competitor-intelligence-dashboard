@@ -1,0 +1,328 @@
+// Dashboard tab (the app's first page): charts of all the companies saved on the Competitors tab.
+//   1. Company sizes (donut)   2. Most common services   3. Most used technologies   4. Industries served
+// Same-meaning names ("SEO", "SEO Services", "Search Engine Optimization") are merged by the
+// backend (AI, decided once per name). Filters: city, size, and a hand-picked list of companies.
+import React, { useEffect, useMemo, useState } from 'react';
+import axios from 'axios';
+import {
+  Alert, Autocomplete, Box, Button, Checkbox, Chip, CircularProgress, FormControl, Grid, InputLabel,
+  ListItemText, MenuItem, OutlinedInput, Paper, Select, TextField, Typography, useTheme
+} from '@mui/material';
+import {
+  FilterAltOff as ClearIcon, AutoAwesome as AutoAwesomeIcon, Business as BusinessIcon, LocationOn as LocationIcon,
+  SettingsApplications as ServiceIcon, Code as CodeIcon
+} from '@mui/icons-material';
+import { SIZE_ORDER, sizeColor } from '../../utils/sizeColors';
+import {
+  Bar, BarChart, CartesianGrid, Cell, LabelList, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis
+} from 'recharts';
+
+const API_URL = 'http://localhost:8000/api';
+
+// Colors: each bar chart has its own single hue (services purple, technologies teal,
+// industries amber); the size donut uses the size colours shared with the size badges.
+// Text always uses the text colours. Dark mode uses deeper steps (checked for contrast).
+const CHART_COLOR = {
+  light: { services: '#6366f1', technologies: '#14b8a6', industries: '#f59e0b' },
+  dark: { services: '#6366f1', technologies: '#0d9488', industries: '#d97706' },
+};
+// Plain values for chart parts drawn as SVG attributes (CSS variables don't work there)
+const INK = {
+  light: { text: '#0f172a', text2: '#64748b', grid: '#eeecf6', surface: '#ffffff' },
+  dark: { text: '#eceaf7', text2: '#8d8aa8', grid: '#2c2a47', surface: '#17162a' },
+};
+const TEXT = 'var(--text)';
+const TEXT_2 = 'var(--text-3)';
+const TOP_N = 10;
+
+const card = { p: 3, borderRadius: 3, border: '1px solid var(--border)', bgcolor: 'var(--surface)', height: '100%' };
+
+// Count how many companies have each group; keep which companies, for the tooltip
+const countBy = (companies, kind) => {
+  const map = new Map();
+  companies.forEach(c => (c[kind] || []).forEach(g => {
+    if (!map.has(g)) map.set(g, []);
+    map.get(g).push(c.name);
+  }));
+  return [...map.entries()]
+    .map(([name, who]) => ({ name, count: who.length, who }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+};
+
+const TooltipBox = ({ active, payload }) => {
+  if (!active || !payload?.length) return null;
+  const d = payload[0].payload;
+  const who = d.who || [];
+  return (
+    <Paper elevation={3} sx={{ p: 1.5, borderRadius: 2, maxWidth: 280 }}>
+      <Typography variant="body2" sx={{ fontWeight: 700, color: TEXT }}>{d.name}</Typography>
+      <Typography variant="caption" sx={{ color: TEXT_2 }}>
+        {d.count} {d.count === 1 ? 'company' : 'companies'}
+      </Typography>
+      <Typography variant="body2" sx={{ mt: 0.5, color: TEXT }}>
+        {who.slice(0, 8).join(', ')}{who.length > 8 ? ` +${who.length - 8} more` : ''}
+      </Typography>
+    </Paper>
+  );
+};
+
+const ChartCard = ({ title, subtitle, children }) => (
+  <Paper elevation={0} sx={card}>
+    <Typography variant="subtitle1" sx={{ fontWeight: 700, color: TEXT }}>{title}</Typography>
+    <Typography variant="caption" sx={{ color: TEXT_2, display: 'block', mb: 2 }}>{subtitle}</Typography>
+    {children}
+  </Paper>
+);
+
+const Empty = () => (
+  <Box sx={{ py: 6, textAlign: 'center' }}>
+    <Typography variant="body2" color="text.secondary">No data for the selected companies</Typography>
+  </Box>
+);
+
+// Horizontal bars: names are long, so they go on the left
+const TopBars = ({ data, color }) => {
+  const mode = useTheme().palette.mode;
+  const ink = INK[mode];
+  if (!data.length) return <Empty />;
+  const rows = data.slice(0, TOP_N);
+  return (
+    <ResponsiveContainer width="100%" height={rows.length * 34 + 30}>
+      <BarChart data={rows} layout="vertical" margin={{ top: 0, right: 32, bottom: 0, left: 0 }} barCategoryGap={6}>
+        <CartesianGrid horizontal={false} stroke={ink.grid} />
+        <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11, fill: ink.text2 }} axisLine={false} tickLine={false} />
+        <YAxis type="category" dataKey="name" width={170} tick={{ fontSize: 12, fill: ink.text }} axisLine={false} tickLine={false}
+          tickFormatter={(v) => (v.length > 24 ? `${v.slice(0, 23)}…` : v)} />
+        <Tooltip content={<TooltipBox />} cursor={{ fill: mode === 'dark' ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.04)' }} />
+        <Bar dataKey="count" fill={color} radius={[0, 4, 4, 0]} maxBarSize={22}>
+          <LabelList dataKey="count" position="right" style={{ fontSize: 12, fill: ink.text, fontWeight: 600 }} />
+        </Bar>
+      </BarChart>
+    </ResponsiveContainer>
+  );
+};
+
+const SizeDonut = ({ companies }) => {
+  const mode = useTheme().palette.mode;
+  const data = SIZE_ORDER.map(size => {
+    const who = companies.filter(c => c.size === size).map(c => c.name);
+    return { name: size, count: who.length, who };
+  }).filter(d => d.count > 0);
+  if (!data.length) return <Empty />;
+  const total = data.reduce((s, d) => s + d.count, 0);
+
+  return (
+    <Box sx={{ display: 'flex', alignItems: 'center', gap: 3, flexWrap: 'wrap', justifyContent: 'center' }}>
+      <Box sx={{ width: 220, height: 220, position: 'relative' }}>
+        <ResponsiveContainer>
+          <PieChart>
+            <Pie data={data} dataKey="count" nameKey="name" innerRadius={62} outerRadius={100}
+              stroke={INK[mode].surface} strokeWidth={2} startAngle={90} endAngle={-270} isAnimationActive={false}>
+              {data.map(d => <Cell key={d.name} fill={sizeColor(d.name, mode)} />)}
+            </Pie>
+            <Tooltip content={<TooltipBox />} />
+          </PieChart>
+        </ResponsiveContainer>
+        <Box sx={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}>
+          <Typography variant="h4" sx={{ fontWeight: 800, color: TEXT, lineHeight: 1 }}>{total}</Typography>
+          <Typography variant="caption" sx={{ color: TEXT_2 }}>companies</Typography>
+        </Box>
+      </Box>
+      {/* Legend with counts, so the size is never shown by color alone */}
+      <Box>
+        {data.map(d => (
+          <Box key={d.name} sx={{ display: 'flex', alignItems: 'center', gap: 1.25, mb: 1 }}>
+            <Box sx={{ width: 12, height: 12, borderRadius: '3px', bgcolor: sizeColor(d.name, mode) }} />
+            <Typography variant="body2" sx={{ color: TEXT, minWidth: 130 }}>{d.name}</Typography>
+            <Typography variant="body2" sx={{ color: TEXT, fontWeight: 700 }}>{d.count}</Typography>
+            <Typography variant="caption" sx={{ color: TEXT_2 }}>({Math.round((d.count / total) * 100)}%)</Typography>
+          </Box>
+        ))}
+        <Typography variant="caption" sx={{ color: TEXT_2 }}>
+          Startup = under 50 people · Small = 50–199 · Medium = 200–999 · Enterprise = 1000+
+        </Typography>
+      </Box>
+    </Box>
+  );
+};
+
+// Colourful number tiles at the top
+const StatTile = ({ icon, label, value, color }) => (
+  <Paper elevation={0} sx={{ ...card, p: 2.5, display: 'flex', alignItems: 'center', gap: 2, position: 'relative', overflow: 'hidden' }}>
+    <Box sx={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 4, bgcolor: color }} />
+    <Box sx={{ width: 48, height: 48, borderRadius: 2.5, display: 'flex', alignItems: 'center', justifyContent: 'center',
+      bgcolor: `${color}1f`, color }}>
+      {icon}
+    </Box>
+    <Box>
+      <Typography variant="h4" sx={{ fontWeight: 800, color: TEXT, lineHeight: 1.1 }}>{value}</Typography>
+      <Typography variant="body2" sx={{ color: TEXT_2, fontWeight: 600 }}>{label}</Typography>
+    </Box>
+  </Paper>
+);
+
+const MultiSelect = ({ label, options, value, onChange }) => (
+  <FormControl size="small" sx={{ minWidth: 180 }}>
+    <InputLabel>{label}</InputLabel>
+    <Select
+      multiple
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      input={<OutlinedInput label={label} />}
+      renderValue={(sel) => (sel.length === 1 ? sel[0] : `${sel.length} selected`)}
+    >
+      {options.map(o => (
+        <MenuItem key={o} value={o} dense>
+          <Checkbox size="small" checked={value.includes(o)} />
+          <ListItemText primary={o} />
+        </MenuItem>
+      ))}
+    </Select>
+  </FormControl>
+);
+
+const MarketDashboard = () => {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  const [cities, setCities] = useState([]);
+  const [sizes, setSizes] = useState([]);
+  const [picked, setPicked] = useState([]);    // hand-picked companies
+
+  useEffect(() => {
+    axios.get(`${API_URL}/dashboard`)
+      .then(res => setData(res.data))
+      .catch(e => setError(e.response?.data?.detail || e.message));
+  }, []);
+
+  const all = useMemo(() => data?.companies || [], [data]);
+  const cityOptions = useMemo(() => [...new Set(all.map(c => c.city).filter(Boolean))].sort(), [all]);
+  const sizeOptions = useMemo(() => SIZE_ORDER.filter(s => all.some(c => c.size === s)), [all]);
+
+  const shown = useMemo(() => all.filter(c =>
+    (!cities.length || cities.includes(c.city)) &&
+    (!sizes.length || sizes.includes(c.size)) &&
+    (!picked.length || picked.some(p => p.id === c.id))
+  ), [all, cities, sizes, picked]);
+
+  const services = useMemo(() => countBy(shown, 'services'), [shown]);
+  const technologies = useMemo(() => countBy(shown, 'technologies'), [shown]);
+  const industries = useMemo(() => countBy(shown, 'industries'), [shown]);
+  const filtered = cities.length || sizes.length || picked.length;
+  const mode = useTheme().palette.mode;
+  const colors = CHART_COLOR[mode];
+  const shownCities = new Set(shown.map(c => c.city).filter(Boolean)).size;
+  const now = new Date();
+  const weekday = now.toLocaleDateString('en-IN', { weekday: 'long' });
+  const monthYear = now.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+
+  if (error) return <Alert severity="error" sx={{ borderRadius: 3 }}>{error}</Alert>;
+  if (!data) return (
+    <Box sx={{ textAlign: 'center', py: 8 }}>
+      <CircularProgress />
+      <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>Preparing charts… (new names are grouped by AI the first time)</Typography>
+    </Box>
+  );
+  if (!all.length) return (
+    <Paper elevation={0} sx={{ ...card, textAlign: 'center', py: 6 }}>
+      <Typography variant="h6" sx={{ fontWeight: 700 }}>No companies yet</Typography>
+      <Typography variant="body2" color="text.secondary">Analyze some companies on the Competitors tab and their charts will appear here.</Typography>
+    </Paper>
+  );
+
+  return (
+    <Box>
+      {/* Welcome banner */}
+      <Paper elevation={0} sx={{
+        p: { xs: 3, md: 4 }, mb: 3, borderRadius: 4, color: 'white', position: 'relative', overflow: 'hidden',
+        background: 'linear-gradient(120deg, #4f46e5 0%, #7c3aed 55%, #0d9488 100%)'
+      }}>
+        <Box sx={{ position: 'absolute', right: -40, top: -40, width: 200, height: 200, borderRadius: '50%', bgcolor: 'rgba(255,255,255,0.08)' }} />
+        <Box sx={{ position: 'absolute', right: 80, bottom: -70, width: 160, height: 160, borderRadius: '50%', bgcolor: 'rgba(255,255,255,0.06)' }} />
+        <Box sx={{ position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2, flexWrap: 'wrap' }}>
+          <Typography variant="h4" sx={{ fontWeight: 800 }}>Your market at a glance</Typography>
+          {/* Today's date as a small calendar card */}
+          <Box sx={{
+            display: 'flex', alignItems: 'center', gap: 1.5, px: 2, py: 1.25, borderRadius: 3,
+            bgcolor: 'rgba(255,255,255,0.16)', border: '1px solid rgba(255,255,255,0.28)', backdropFilter: 'blur(4px)'
+          }}>
+            <Typography sx={{ fontSize: 40, fontWeight: 800, lineHeight: 1 }}>{now.getDate()}</Typography>
+            <Box>
+              <Typography sx={{ fontSize: 16, fontWeight: 700, lineHeight: 1.2 }}>{weekday}</Typography>
+              <Typography sx={{ fontSize: 14, fontWeight: 500, opacity: 0.9, lineHeight: 1.3 }}>{monthYear}</Typography>
+            </Box>
+          </Box>
+        </Box>
+      </Paper>
+
+      {/* Stat tiles (follow the filters) */}
+      <Grid container spacing={2} sx={{ mb: 3 }}>
+        <Grid size={{ xs: 6, md: 3 }}><StatTile icon={<BusinessIcon />} label="Competitors" value={shown.length} color="#6366f1" /></Grid>
+        <Grid size={{ xs: 6, md: 3 }}><StatTile icon={<LocationIcon />} label="Cities" value={shownCities} color={mode === 'dark' ? '#0d9488' : '#14b8a6'} /></Grid>
+        <Grid size={{ xs: 6, md: 3 }}><StatTile icon={<ServiceIcon />} label="Different services" value={services.length} color={mode === 'dark' ? '#d97706' : '#f59e0b'} /></Grid>
+        <Grid size={{ xs: 6, md: 3 }}><StatTile icon={<CodeIcon />} label="Technologies" value={technologies.length} color="#e11d48" /></Grid>
+      </Grid>
+
+      {/* Filters: one row above the charts */}
+      <Paper elevation={0} sx={{ ...card, height: 'auto', p: 2, mb: 3 }}>
+        <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
+          <MultiSelect label="City" options={cityOptions} value={cities} onChange={setCities} />
+          <MultiSelect label="Company size" options={sizeOptions} value={sizes} onChange={setSizes} />
+          <Autocomplete
+            multiple size="small" disableCloseOnSelect
+            options={all} value={picked} onChange={(_, v) => setPicked(v)}
+            getOptionLabel={(o) => o.name}
+            isOptionEqualToValue={(a, b) => a.id === b.id}
+            renderInput={(params) => <TextField {...params} label="Companies" placeholder={picked.length ? '' : 'All companies'} />}
+            sx={{ minWidth: 260, flex: 1 }}
+          />
+          {filtered ? (
+            <Button size="small" startIcon={<ClearIcon />} onClick={() => { setCities([]); setSizes([]); setPicked([]); }}
+              sx={{ textTransform: 'none', fontWeight: 600 }}>
+              Clear filters
+            </Button>
+          ) : null}
+        </Box>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mt: 1.5 }}>
+          <Typography variant="body2" sx={{ color: TEXT_2 }}>
+            Based on <b style={{ color: TEXT }}>{shown.length}</b> of {all.length} analyzed companies
+          </Typography>
+          {data.grouped_by_ai && (
+            <Chip size="small" icon={<AutoAwesomeIcon sx={{ fontSize: 14 }} />} label="Similar names merged by AI"
+              sx={{ bgcolor: 'var(--accent-soft)', color: '#6366f1', fontWeight: 600 }} />
+          )}
+        </Box>
+      </Paper>
+
+      {shown.length > 0 && shown.length < 3 && (
+        <Alert severity="info" sx={{ mb: 3, borderRadius: 3 }}>
+          Charts are more meaningful with at least 3 companies. Analyze more on the Competitors tab.
+        </Alert>
+      )}
+
+      <Grid container spacing={3}>
+        <Grid size={{ xs: 12, md: 6 }}>
+          <ChartCard title="Company sizes" subtitle="Is this market mostly small players or big ones?">
+            <SizeDonut companies={shown} />
+          </ChartCard>
+        </Grid>
+        <Grid size={{ xs: 12, md: 6 }}>
+          <ChartCard title="Industries served" subtitle="Which industries companies target (and which are left open)">
+            <TopBars data={industries} color={colors.industries} />
+          </ChartCard>
+        </Grid>
+        <Grid size={{ xs: 12, md: 6 }}>
+          <ChartCard title="Most common services" subtitle={`Top ${TOP_N}: what's standard in this market`}>
+            <TopBars data={services} color={colors.services} />
+          </ChartCard>
+        </Grid>
+        <Grid size={{ xs: 12, md: 6 }}>
+          <ChartCard title="Most used technologies" subtitle={`Top ${TOP_N} tools and platforms`}>
+            <TopBars data={technologies} color={colors.technologies} />
+          </ChartCard>
+        </Grid>
+      </Grid>
+    </Box>
+  );
+};
+
+export default MarketDashboard;

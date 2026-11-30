@@ -42,37 +42,44 @@ const SWOTCard = ({ title, items, icon, color, bgColor }) => {
   );
 };
 
-const SWOTAnalysis = ({ analysis, cleanedData }) => {
+const SWOTAnalysis = ({ analysis, cleanedData, ai }) => {
   // Generate SWOT items from data
   const allServices = cleanedData?.flatMap(c => c.services || []) || [];
   const allTech = cleanedData?.flatMap(c => c.tech_stack || []) || [];
   const allClients = cleanedData?.flatMap(c => c.clients?.names || []) || [];
   
-  const strengths = [
+  const builtInStrengths = [
     `${allServices.length > 0 ? `${allServices.length} services offered` : 'Limited service offerings'}`,
     `${allTech.length > 0 ? `${allTech.length} technologies used` : 'Limited technology adoption'}`,
     `${allClients.length > 0 ? `${allClients.length} clients served` : 'Client base growing'}`
   ].filter(s => s);
 
-  const weaknesses = [
+  const builtInWeaknesses = [
     `${allServices.length < 3 ? 'Limited service portfolio' : 'Moderate service diversity'}`,
     `${allTech.length < 3 ? 'Limited technology stack' : 'Technology adoption ongoing'}`,
     `${cleanedData?.length > 0 ? 'Competition in market' : 'Market presence developing'}`
   ];
 
-  const opportunities = [
+  const builtInOpportunities = [
     'Expand service offerings',
     'Adopt emerging technologies',
     'Enter new markets',
     'Build strategic partnerships'
   ];
 
-  const threats = [
+  const builtInThreats = [
     `${cleanedData?.length > 3 ? 'High competition' : 'Growing competition'}`,
     'Technology disruption',
     'Market saturation',
     'Talent acquisition challenges'
   ];
+
+  // AI-written from the real data when available, else the built-in lists
+  const swot = ai?.swot || {};
+  const strengths = swot.strengths?.length ? swot.strengths : builtInStrengths;
+  const weaknesses = swot.weaknesses?.length ? swot.weaknesses : builtInWeaknesses;
+  const opportunities = swot.opportunities?.length ? swot.opportunities : builtInOpportunities;
+  const threats = swot.threats?.length ? swot.threats : builtInThreats;
 
   return (
     <motion.div

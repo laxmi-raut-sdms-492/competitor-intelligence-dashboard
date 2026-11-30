@@ -5,7 +5,7 @@ import {
   Alert, CircularProgress, Divider, Avatar, Container,
   Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
   Badge, Fade, Grow, Zoom, Slide,
-  useTheme, alpha, Collapse, Snackbar
+  useTheme, alpha, Collapse, Snackbar, Tooltip
 } from '@mui/material';
 import {
   Compare as CompareIcon,
@@ -27,7 +27,6 @@ import {
   Security as SecurityIcon,
   Speed as SpeedIcon,
   AutoAwesome as AutoAwesomeIcon,
-  Insights as InsightsIcon,
   ThumbUpAlt as ThumbUpAltIcon,
   TrendingDown as TrendingDownIcon,
   Lightbulb as LightbulbIcon,
@@ -38,6 +37,31 @@ import {
 import axios from 'axios';
 import { downloadComparisonPdf, copySummaryToClipboard } from '../../utils/comparisonReport';
 
+// Half-circle dial: how closely a competitor overlaps with you (0-100)
+const OverlapGauge = ({ name, score, level, summary, color }) => {
+  const r = 52, cx = 64, cy = 62, sw = 12;
+  const t = Math.PI * Math.max(0, Math.min(100, score)) / 100;
+  const x = cx - r * Math.cos(t), y = cy - r * Math.sin(t);
+  const nx = cx - (r - 18) * Math.cos(t), ny = cy - (r - 18) * Math.sin(t);
+  return (
+    <Tooltip title={summary || ''} arrow>
+      <Box sx={{ textAlign: 'center', cursor: 'help', width: 136 }}>
+        <svg width="128" height="74" viewBox="0 0 128 74" role="img" aria-label={`${name}: ${level} overlap, ${score} out of 100`}>
+          <path d={`M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`} fill="none" style={{ stroke: 'var(--border)' }} strokeWidth={sw} strokeLinecap="round" />
+          {score > 0 && (
+            <path d={`M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${x.toFixed(1)} ${y.toFixed(1)}`} fill="none" stroke={color} strokeWidth={sw} strokeLinecap="round" />
+          )}
+          <line x1={cx} y1={cy} x2={nx.toFixed(1)} y2={ny.toFixed(1)} style={{ stroke: 'var(--text)' }} strokeWidth="3" strokeLinecap="round" />
+          <circle cx={cx} cy={cy} r="5" style={{ fill: 'var(--text)' }} />
+        </svg>
+        <Typography variant="subtitle2" sx={{ fontWeight: 800, color: 'var(--text)', lineHeight: 1.2 }}>{score}/100</Typography>
+        <Typography variant="caption" sx={{ fontWeight: 700, color }}>{level} overlap</Typography>
+        <Typography variant="body2" sx={{ fontWeight: 600, color: 'var(--text-2)', wordBreak: 'break-word' }}>{name}</Typography>
+      </Box>
+    </Tooltip>
+  );
+};
+
 const Comparison = () => {
   const theme = useTheme();
   const [targetUrl, setTargetUrl] = useState('');
@@ -46,7 +70,12 @@ const Comparison = () => {
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const [activeTab, setActiveTab] = useState('overview');
+  // From the AI comparison: which competitors offer each missing service
+  const offeredBy = Object.fromEntries(
+    (result?.comparison?.service_comparison?.missing_details || []).map(m => [m.name, m.by || []])
+  );
   const [expandedServices, setExpandedServices] = useState({});
+  const [openStrategy, setOpenStrategy] = useState({});   // which strategy titles are clicked open
   const [toast, setToast] = useState(null);
 
   const handleDownload = () => {
@@ -153,7 +182,7 @@ const Comparison = () => {
             <AutoAwesomeIcon sx={{ color: '#6366f1', fontSize: 32 }} />
           </Box>
         </Box>
-        <Typography variant="h5" sx={{ mt: 4, fontWeight: 700, color: '#0f172a' }}>
+        <Typography variant="h5" sx={{ mt: 4, fontWeight: 700, color: 'var(--text)' }}>
           Analyzing Competitive Landscape
         </Typography>
         <Typography variant="body1" color="text.secondary" sx={{ mt: 1, maxWidth: 400 }}>
@@ -167,7 +196,7 @@ const Comparison = () => {
             width: '100%',
             height: 8,
             borderRadius: 4,
-            bgcolor: '#e2e8f0',
+            bgcolor: 'var(--border)',
             '& .MuiLinearProgress-bar': {
               borderRadius: 4,
               background: 'linear-gradient(90deg, #6366f1, #8b5cf6)'
@@ -203,8 +232,8 @@ const Comparison = () => {
           p: { xs: 3, md: 4 }, 
           mb: 4, 
           borderRadius: 4,
-          background: 'linear-gradient(135deg, #f8fafc 0%, #eef2ff 100%)',
-          border: '1px solid #e2e8f0',
+          background: 'linear-gradient(135deg, var(--surface) 0%, var(--accent-soft) 100%)',
+          border: '1px solid var(--border)',
           position: 'relative',
           overflow: 'hidden'
         }}
@@ -213,8 +242,8 @@ const Comparison = () => {
           <AssessmentIcon sx={{ fontSize: 200, color: '#6366f1' }} />
         </Box>
         <Grid container alignItems="center" justifyContent="space-between">
-          <Grid item>
-            <Box display="flex" alignItems="center" gap={1.5}>
+          <Grid size={{  }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
               <Avatar 
                 sx={{ 
                   bgcolor: '#6366f1', 
@@ -226,7 +255,7 @@ const Comparison = () => {
                 <CompareIcon sx={{ fontSize: 32 }} />
               </Avatar>
               <Box>
-                <Typography variant="h4" sx={{ fontWeight: 800, color: '#0f172a' }}>
+                <Typography variant="h4" sx={{ fontWeight: 800, color: 'var(--text)' }}>
                   Competitive Intelligence
                 </Typography>
                 <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
@@ -235,14 +264,14 @@ const Comparison = () => {
               </Box>
             </Box>
           </Grid>
-          <Grid item>
-            <Box display="flex" gap={1}>
+          <Grid size={{  }}>
+            <Box sx={{ display: 'flex', gap: 1 }}>
               <Chip 
                 label="Live Analysis" 
                 size="medium"
                 icon={<AutoAwesomeIcon sx={{ fontSize: 16 }} />}
                 sx={{ 
-                  bgcolor: '#dcfce7', 
+                  bgcolor: 'rgba(34,197,94,0.14)', 
                   color: '#16a34a', 
                   fontWeight: 600,
                   '& .MuiChip-icon': { color: '#16a34a' }
@@ -261,21 +290,21 @@ const Comparison = () => {
           p: { xs: 3, md: 4 }, 
           mb: 4, 
           borderRadius: 4,
-          border: '1px solid #e2e8f0',
-          bgcolor: 'white',
+          border: '1px solid var(--border)',
+          bgcolor: 'var(--surface)',
           boxShadow: '0 4px 16px rgba(0,0,0,0.02)'
         }}
       >
-        <Box display="flex" alignItems="center" gap={1} sx={{ mb: 3 }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 3 }}>
           <SettingsIcon sx={{ color: '#6366f1' }} />
-          <Typography variant="subtitle1" sx={{ fontWeight: 700, color: '#0f172a' }}>
+          <Typography variant="subtitle1" sx={{ fontWeight: 700, color: 'var(--text)' }}>
             Configure Comparison
           </Typography>
         
         </Box>
         
         <Grid container spacing={3} alignItems="center">
-          <Grid item xs={12} md={5}>
+          <Grid size={{ xs: 12, md: 5 }}>
             <TextField
               fullWidth
               label="Your Company URL"
@@ -285,14 +314,14 @@ const Comparison = () => {
               sx={{
                 '& .MuiOutlinedInput-root': {
                   borderRadius: 3,
-                  bgcolor: '#f8fafc',
+                  bgcolor: 'var(--surface-2)',
                   transition: 'all 0.2s',
                   '&:hover': { 
-                    bgcolor: '#f1f5f9',
+                    bgcolor: 'var(--surface-2)',
                     '& fieldset': { borderColor: '#6366f1' }
                   },
                   '&.Mui-focused': {
-                    bgcolor: 'white',
+                    bgcolor: 'var(--surface)',
                     '& fieldset': { borderColor: '#6366f1', borderWidth: 2 }
                   }
                 }
@@ -302,7 +331,7 @@ const Comparison = () => {
               }}
             />
           </Grid>
-          <Grid item xs={12} md={5}>
+          <Grid size={{ xs: 12, md: 5 }}>
             <TextField
               fullWidth
               multiline
@@ -314,14 +343,14 @@ const Comparison = () => {
               sx={{
                 '& .MuiOutlinedInput-root': {
                   borderRadius: 3,
-                  bgcolor: '#f8fafc',
+                  bgcolor: 'var(--surface-2)',
                   transition: 'all 0.2s',
                   '&:hover': { 
-                    bgcolor: '#f1f5f9',
+                    bgcolor: 'var(--surface-2)',
                     '& fieldset': { borderColor: '#6366f1' }
                   },
                   '&.Mui-focused': {
-                    bgcolor: 'white',
+                    bgcolor: 'var(--surface)',
                     '& fieldset': { borderColor: '#6366f1', borderWidth: 2 }
                   }
                 }
@@ -331,7 +360,7 @@ const Comparison = () => {
               }}
             />
           </Grid>
-          <Grid item xs={12} md={2}>
+          <Grid size={{ xs: 12, md: 2 }}>
             <Button
               fullWidth
               variant="contained"
@@ -380,47 +409,57 @@ const Comparison = () => {
       {/* Results Section */}
       {result && (
         <Box>
-          {/* Executive Summary */}
+          {/* You vs them: your company on the left, the competitors on the right */}
           <Paper
             elevation={0}
-            sx={{ 
-              p: { xs: 3, md: 4 }, 
-              mb: 4, 
-              borderRadius: 4,
-              border: '1px solid #e2e8f0',
-              bgcolor: 'white',
-              background: 'linear-gradient(135deg, #ffffff 0%, #fafbff 100%)'
+            sx={{
+              p: { xs: 3, md: 4 }, mb: 4, borderRadius: 4, overflow: 'hidden', position: 'relative',
+              background: 'linear-gradient(120deg, #4f46e5 0%, #7c3aed 48%, #0f766e 52%, #0d9488 100%)',
+              color: 'white'
             }}
           >
-            <Grid container alignItems="center" justifyContent="space-between" spacing={2}>
-              <Grid item xs={12} md={12}>
-                <Box display="flex" alignItems="center" gap={2}>
-                  <Avatar 
-                    sx={{ 
-                      bgcolor: '#eef2ff', 
-                      color: '#6366f1',
-                      width: 64,
-                      height: 64,
-                      border: '2px solid #c7d2fe'
-                    }}
-                  >
-                    <BusinessIcon sx={{ fontSize: 32 }} />
-                  </Avatar>
-                  <Box>
-                    <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600, letterSpacing: 1 }}>
-                      TARGET COMPANY
-                    </Typography>
-                    <Typography variant="h4" sx={{ fontWeight: 800, color: '#0f172a', mt: 0.5 }}>
-                      {result.target?.company || 'Your Company'}
-                    </Typography>
-                    <Typography variant="body2" color="text.secondary" sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-                      <Box component="span" sx={{ color: '#6366f1' }}>🔗</Box>
-                      {result.target?.url}
-                    </Typography>
-                  </Box>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr auto 1fr' }, gap: { xs: 2, md: 4 }, alignItems: 'center' }}>
+              {/* You */}
+              <Box sx={{ textAlign: { xs: 'center', md: 'left' }, minWidth: 0 }}>
+                <Typography variant="caption" sx={{ fontWeight: 700, letterSpacing: 1.5, opacity: 0.85 }}>YOU</Typography>
+                <Typography variant="h4" sx={{ fontWeight: 800, mt: 0.5, wordBreak: 'break-word' }}>
+                  {result.target?.company || 'Your Company'}
+                </Typography>
+                <Typography variant="body2" sx={{ opacity: 0.85, wordBreak: 'break-all' }}>
+                  {(result.target?.url || '').replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')}
+                </Typography>
+                <Chip size="small" label={`${(result.comparison?.service_comparison?.common_services?.length || 0) +
+                  (result.comparison?.service_comparison?.unique_to_target?.length || 0)} services`}
+                  sx={{ mt: 1.5, bgcolor: 'rgba(255,255,255,0.18)', color: 'white', fontWeight: 600 }} />
+              </Box>
+
+              {/* VS badge */}
+              <Box sx={{ display: 'flex', justifyContent: 'center' }}>
+                <Avatar sx={{
+                  width: 64, height: 64, bgcolor: 'white', color: '#4f46e5', fontWeight: 900, fontSize: 22,
+                  boxShadow: '0 8px 24px rgba(0,0,0,0.25)', border: '3px solid rgba(255,255,255,0.6)'
+                }}>
+                  VS
+                </Avatar>
+              </Box>
+
+              {/* Them */}
+              <Box sx={{ textAlign: { xs: 'center', md: 'right' }, minWidth: 0 }}>
+                <Typography variant="caption" sx={{ fontWeight: 700, letterSpacing: 1.5, opacity: 0.85 }}>
+                  {(result.competitors || []).length === 1 ? 'COMPETITOR' : `${(result.competitors || []).length} COMPETITORS`}
+                </Typography>
+                <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, mt: 1, justifyContent: { xs: 'center', md: 'flex-end' } }}>
+                  {(result.competitors || []).map((c, i) => (
+                    <Box key={i} sx={{ px: 1.5, py: 0.75, borderRadius: 2, bgcolor: 'rgba(255,255,255,0.16)', border: '1px solid rgba(255,255,255,0.25)', minWidth: 0 }}>
+                      <Typography variant="subtitle1" sx={{ fontWeight: 800, lineHeight: 1.2, wordBreak: 'break-word' }}>{c.company || 'Competitor'}</Typography>
+                      <Typography variant="caption" sx={{ opacity: 0.85, wordBreak: 'break-all' }}>
+                        {(c.url || '').replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')}
+                      </Typography>
+                    </Box>
+                  ))}
                 </Box>
-              </Grid>
-            </Grid>
+              </Box>
+            </Box>
           </Paper>
 
           {/* KPI Cards */}
@@ -431,7 +470,7 @@ const Comparison = () => {
                 value: result.comparison?.service_comparison?.common_services?.length || 0,
                 icon: <SettingsIcon />,
                 color: '#6366f1',
-                bg: '#eef2ff',
+                bg: 'var(--accent-soft)',
                 trend: 'Common ground'
               },
               {
@@ -439,7 +478,7 @@ const Comparison = () => {
                 value: result.comparison?.service_comparison?.unique_to_target?.length || 0,
                 icon: <StarIcon />,
                 color: '#22c55e',
-                bg: '#f0fdf4',
+                bg: 'rgba(34,197,94,0.08)',
                 trend: 'Competitive advantage'
               },
               {
@@ -447,24 +486,16 @@ const Comparison = () => {
                 value: result.comparison?.service_comparison?.missing_from_target?.length || 0,
                 icon: <WarningIcon />,
                 color: '#ef4444',
-                bg: '#fef2f2',
+                bg: 'rgba(239,68,68,0.08)',
                 trend: 'Growth opportunity'
-              },
-              {
-                title: 'Competitors Analyzed',
-                value: result.competitors?.length || 0,
-                icon: <PeopleIcon />,
-                color: '#8b5cf6',
-                bg: '#f5f3ff',
-                trend: 'Market intelligence'
               }
             ].map((kpi, idx) => (
-              <Grid item xs={12} sm={6} md={3} key={idx}>
+              <Grid size={{ xs: 12, sm: 4, md: 4 }} key={idx}>
                 <Card 
                   sx={{ 
                     p: 3, 
                     borderRadius: 4,
-                    border: '1px solid #e2e8f0',
+                    border: '1px solid var(--border)',
                     boxShadow: '0 2px 8px rgba(0,0,0,0.02)',
                     transition: 'all 0.3s ease',
                     '&:hover': {
@@ -474,7 +505,7 @@ const Comparison = () => {
                     }
                   }}
                 >
-                  <Box display="flex" alignItems="center" gap={2}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
                     <Avatar sx={{ bgcolor: kpi.bg, color: kpi.color, width: 52, height: 52 }}>
                       {kpi.icon}
                     </Avatar>
@@ -482,7 +513,7 @@ const Comparison = () => {
                       <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 500, textTransform: 'uppercase', letterSpacing: 0.5 }}>
                         {kpi.title}
                       </Typography>
-                      <Typography variant="h3" sx={{ fontWeight: 800, color: '#0f172a', lineHeight: 1.2 }}>
+                      <Typography variant="h3" sx={{ fontWeight: 800, color: 'var(--text)', lineHeight: 1.2 }}>
                         {kpi.value}
                       </Typography>
                       <Typography variant="caption" color="text.secondary" sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mt: 0.5 }}>
@@ -503,32 +534,31 @@ const Comparison = () => {
               p: { xs: 3, md: 4 }, 
               mb: 4, 
               borderRadius: 4,
-              border: '1px solid #e2e8f0',
-              bgcolor: 'white'
+              border: '1px solid var(--border)',
+              bgcolor: 'var(--surface)'
             }}
           >
-            <Box display="flex" alignItems="center" justifyContent="space-between" sx={{ mb: 3 }}>
-              <Typography variant="h6" sx={{ fontWeight: 700, color: '#0f172a' }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 3 }}>
+              <Typography variant="h6" sx={{ fontWeight: 700, color: 'var(--text)' }}>
                 <SettingsIcon sx={{ mr: 1, color: '#6366f1', verticalAlign: 'middle' }} />
                 Service Analysis
               </Typography>
               <Chip 
-                label={`${(result.comparison?.service_comparison?.common_services?.length || 0) + 
-                        (result.comparison?.service_comparison?.unique_to_target?.length || 0) + 
-                        (result.comparison?.service_comparison?.missing_from_target?.length || 0)} total services`}
+                label={`${(result.comparison?.service_comparison?.common_services?.length || 0) +
+                        (result.comparison?.service_comparison?.unique_to_target?.length || 0)} your services`}
                 size="small"
-                sx={{ bgcolor: '#f1f5f9' }}
+                sx={{ bgcolor: 'var(--surface-2)' }}
               />
             </Box>
             
             <TableContainer>
               <Table>
                 <TableHead>
-                  <TableRow sx={{ bgcolor: '#f8fafc', borderRadius: 2 }}>
-                    <TableCell sx={{ fontWeight: 700, color: '#0f172a' }}>Category</TableCell>
-                    <TableCell sx={{ fontWeight: 700, color: '#0f172a' }}>Services</TableCell>
-                    <TableCell sx={{ fontWeight: 700, color: '#0f172a' }} align="center">Count</TableCell>
-                    <TableCell sx={{ fontWeight: 700, color: '#0f172a' }} align="center">Status</TableCell>
+                  <TableRow sx={{ bgcolor: 'var(--surface-2)', borderRadius: 2 }}>
+                    <TableCell sx={{ fontWeight: 700, color: 'var(--text)' }}>Category</TableCell>
+                    <TableCell sx={{ fontWeight: 700, color: 'var(--text)' }}>Services</TableCell>
+                    <TableCell sx={{ fontWeight: 700, color: 'var(--text)' }} align="center">Count</TableCell>
+                    <TableCell sx={{ fontWeight: 700, color: 'var(--text)' }} align="center">Status</TableCell>
                   </TableRow>
                 </TableHead>
                 <TableBody>
@@ -548,15 +578,8 @@ const Comparison = () => {
                       color: '#22c55e',
                       status: 'Advantage',
                       icon: <StarIcon sx={{ fontSize: 16 }} />
-                    },
-                    {
-                      category: 'missing',
-                      displayName: 'Missing Opportunities',
-                      items: result.comparison?.service_comparison?.missing_from_target || [],
-                      color: '#ef4444',
-                      status: 'Missing',
-                      icon: <WarningIcon sx={{ fontSize: 16 }} />
                     }
+                    // Missing services are shown in the competitor rows below (red = you don't have it)
                   ].map((row, idx) => {
                     const isExpanded = expandedServices[row.category] || false;
                     const displayItems = isExpanded ? row.items : row.items.slice(0, 5);
@@ -566,12 +589,12 @@ const Comparison = () => {
                       <TableRow 
                         key={idx}
                         sx={{ 
-                          '&:hover': { bgcolor: '#fafbff' },
+                          '&:hover': { bgcolor: 'var(--surface-2)' },
                           transition: 'background 0.2s'
                         }}
                       >
                         <TableCell>
-                          <Box display="flex" alignItems="center" gap={1}>
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                             <Box sx={{ color: row.color }}>{row.icon}</Box>
                             <Typography variant="body2" sx={{ fontWeight: 600 }}>
                               {row.displayName}
@@ -583,7 +606,9 @@ const Comparison = () => {
                             {displayItems.map((item, i) => (
                               <Chip 
                                 key={i} 
-                                label={item} 
+                                label={row.category === 'missing' && offeredBy[item]?.length
+                                  ? `${item} (${offeredBy[item].join(', ')})`   /* which competitors offer it */
+                                  : item} 
                                 size="small" 
                                 sx={{ 
                                   bgcolor: alpha(row.color, 0.08), 
@@ -641,6 +666,87 @@ const Comparison = () => {
                       </TableRow>
                     );
                   })}
+
+                  {/* One row per competitor: all their services, green = you have it, red = you don't */}
+                  {(result.comparison?.service_comparison?.competitor_breakdown || []).map((comp, ci) => {
+                    const services = comp.services || [];
+                    const missing = services.filter(s => !s.you_have).length;
+                    const key = `comp-${ci}`;
+                    const isExpanded = expandedServices[key] || false;
+                    const sorted = [...services].sort((a, b) => a.you_have - b.you_have);   // missing first
+                    const shown = isExpanded ? sorted : sorted.slice(0, 5);
+
+                    return (
+                      <TableRow key={key} sx={{ '&:hover': { bgcolor: 'var(--surface-2)' }, transition: 'background 0.2s' }}>
+                        <TableCell>
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                            <Box sx={{ color: '#8b5cf6' }}><BusinessIcon sx={{ fontSize: 16 }} /></Box>
+                            <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                              Competitor Services
+                            </Typography>
+                          </Box>
+                          <Typography variant="caption" sx={{ display: 'block', fontWeight: 600, color: '#8b5cf6' }}>
+                            {comp.name}
+                          </Typography>
+                          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
+                            <Box component="span" sx={{ color: '#16a34a' }}>green</Box> = you have it,{' '}
+                            <Box component="span" sx={{ color: '#ef4444' }}>red</Box> = you don't
+                          </Typography>
+                        </TableCell>
+                        <TableCell>
+                          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
+                            {shown.map((s, i) => {
+                              const color = s.you_have ? '#16a34a' : '#ef4444';
+                              return (
+                                <Chip
+                                  key={i}
+                                  size="small"
+                                  icon={s.you_have
+                                    ? <CheckCircleIcon sx={{ fontSize: 14, color: `${color} !important` }} />
+                                    : <CancelIcon sx={{ fontSize: 14, color: `${color} !important` }} />}
+                                  label={s.name}
+                                  sx={{ bgcolor: alpha(color, 0.08), color, fontWeight: 500, border: '1px solid', borderColor: alpha(color, 0.2) }}
+                                />
+                              );
+                            })}
+                            {sorted.length > 5 && (
+                              <Button
+                                size="small"
+                                onClick={() => toggleServiceExpand(key)}
+                                sx={{ minWidth: 'auto', px: 1, color: '#6366f1', fontWeight: 600, fontSize: '0.75rem', textTransform: 'none' }}
+                              >
+                                {isExpanded
+                                  ? <><ExpandLessIcon sx={{ fontSize: 16 }} /> Show less</>
+                                  : <><ExpandMoreIcon sx={{ fontSize: 16 }} /> +{sorted.length - 5} more</>}
+                              </Button>
+                            )}
+                            {services.length === 0 && (
+                              <Typography variant="body2" color="text.secondary" sx={{ fontStyle: 'italic' }}>
+                                None found
+                              </Typography>
+                            )}
+                          </Box>
+                        </TableCell>
+                        <TableCell align="center">
+                          <Typography variant="h6" sx={{ fontWeight: 700, color: '#8b5cf6' }}>
+                            {services.length}
+                          </Typography>
+                          {missing > 0 && (
+                            <Typography variant="caption" sx={{ color: '#ef4444', fontWeight: 600 }}>
+                              {missing} missing
+                            </Typography>
+                          )}
+                        </TableCell>
+                        <TableCell align="center">
+                          <Chip
+                            label="Competitor"
+                            size="small"
+                            sx={{ bgcolor: alpha('#8b5cf6', 0.12), color: '#8b5cf6', fontWeight: 700, minWidth: 80 }}
+                          />
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
                 </TableBody>
               </Table>
             </TableContainer>
@@ -653,42 +759,44 @@ const Comparison = () => {
               p: { xs: 3, md: 4 }, 
               mb: 4, 
               borderRadius: 4,
-              border: '1px solid #e2e8f0',
-              bgcolor: 'white'
+              border: '1px solid var(--border)',
+              bgcolor: 'var(--surface)'
             }}
           >
-            <Box display="flex" alignItems="center" justifyContent="space-between" sx={{ mb: 3 }}>
-              <Typography variant="h6" sx={{ fontWeight: 700, color: '#0f172a' }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 3 }}>
+              <Typography variant="h6" sx={{ fontWeight: 700, color: 'var(--text)' }}>
                 <CodeIcon sx={{ mr: 1, color: '#8b5cf6', verticalAlign: 'middle' }} />
                 Technology Stack Analysis
               </Typography>
               <Chip 
-                label={`${result.comparison?.technology_comparison?.common_technologies?.length || 0} technologies`}
+                label={`${(result.comparison?.technology_comparison?.common_technologies?.length || 0) +
+                        (result.comparison?.technology_comparison?.unique_to_target?.length || 0) +
+                        (result.comparison?.technology_comparison?.missing_from_target?.length || 0)} technologies`}
                 size="small"
-                sx={{ bgcolor: '#f1f5f9' }}
+                sx={{ bgcolor: 'var(--surface-2)' }}
               />
             </Box>
             
             <Grid container spacing={3}>
-              <Grid item xs={12} md={4}>
+              <Grid size={{ xs: 12, md: 4 }}>
                 <Card 
                   sx={{ 
                     p: 3, 
                     borderRadius: 3, 
-                    bgcolor: '#f0fdf4',
-                    border: '1px solid #bbf7d0',
+                    bgcolor: 'rgba(99,102,241,0.07)',
+                    border: '1px solid rgba(99,102,241,0.3)',
                     height: '100%'
                   }}
                 >
-                  <Box display="flex" alignItems="center" gap={1} sx={{ mb: 2 }}>
-                    <CheckCircleIcon sx={{ color: '#22c55e' }} />
-                    <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#16a34a' }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
+                    <CheckCircleIcon sx={{ color: '#6366f1' }} />
+                    <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#6366f1' }}>
                       Common Technologies
                     </Typography>
                     <Chip 
                       label={result.comparison?.technology_comparison?.common_technologies?.length || 0}
                       size="small"
-                      sx={{ ml: 'auto', bgcolor: '#22c55e', color: 'white', fontWeight: 700 }}
+                      sx={{ ml: 'auto', bgcolor: '#6366f1', color: 'white', fontWeight: 700 }}
                     />
                   </Box>
                   <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
@@ -698,8 +806,8 @@ const Comparison = () => {
                         label={t} 
                         size="small" 
                         sx={{ 
-                          bgcolor: 'white',
-                          border: '1px solid #bbf7d0',
+                          bgcolor: 'var(--surface)',
+                          border: '1px solid rgba(99,102,241,0.3)',
                           fontWeight: 500
                         }} 
                       />
@@ -710,17 +818,17 @@ const Comparison = () => {
                   </Typography>
                 </Card>
               </Grid>
-              <Grid item xs={12} md={4}>
+              <Grid size={{ xs: 12, md: 4 }}>
                 <Card 
                   sx={{ 
                     p: 3, 
                     borderRadius: 3, 
-                    bgcolor: '#fef2f2',
-                    border: '1px solid #fecaca',
+                    bgcolor: 'rgba(239,68,68,0.08)',
+                    border: '1px solid rgba(239,68,68,0.3)',
                     height: '100%'
                   }}
                 >
-                  <Box display="flex" alignItems="center" gap={1} sx={{ mb: 2 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
                     <WarningIcon sx={{ color: '#ef4444' }} />
                     <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#dc2626' }}>
                       Missing Technologies
@@ -739,7 +847,7 @@ const Comparison = () => {
                         size="small" 
                         variant="outlined"
                         sx={{ 
-                          borderColor: '#fca5a5',
+                          borderColor: 'rgba(239,68,68,0.4)',
                           color: '#dc2626',
                           fontWeight: 500
                         }} 
@@ -751,25 +859,25 @@ const Comparison = () => {
                   </Typography>
                 </Card>
               </Grid>
-              <Grid item xs={12} md={4}>
+              <Grid size={{ xs: 12, md: 4 }}>
                 <Card 
                   sx={{ 
                     p: 3, 
                     borderRadius: 3, 
-                    bgcolor: '#eff6ff',
-                    border: '1px solid #bfdbfe',
+                    bgcolor: 'rgba(34,197,94,0.08)',
+                    border: '1px solid rgba(34,197,94,0.3)',
                     height: '100%'
                   }}
                 >
-                  <Box display="flex" alignItems="center" gap={1} sx={{ mb: 2 }}>
-                    <StarIcon sx={{ color: '#2563eb' }} />
-                    <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#2563eb' }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
+                    <StarIcon sx={{ color: '#16a34a' }} />
+                    <Typography variant="subtitle2" sx={{ fontWeight: 700, color: '#16a34a' }}>
                       Your Unique Technologies
                     </Typography>
                     <Chip 
                       label={result.comparison?.technology_comparison?.unique_to_target?.length || 0}
                       size="small"
-                      sx={{ ml: 'auto', bgcolor: '#2563eb', color: 'white', fontWeight: 700 }}
+                      sx={{ ml: 'auto', bgcolor: '#16a34a', color: 'white', fontWeight: 700 }}
                     />
                   </Box>
                   <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
@@ -779,10 +887,10 @@ const Comparison = () => {
                         label={t} 
                         size="small" 
                         sx={{ 
-                          bgcolor: '#dbeafe',
-                          color: '#1e40af',
+                          bgcolor: 'rgba(34,197,94,0.14)',
+                          color: '#16a34a',
                           fontWeight: 500,
-                          border: '1px solid #93c5fd'
+                          border: '1px solid rgba(34,197,94,0.35)'
                         }} 
                       />
                     ))}
@@ -795,95 +903,132 @@ const Comparison = () => {
             </Grid>
           </Paper>
 
-          {/* Strategic Recommendations - Simplified without priority labels */}
-          {result.comparison?.recommendations && result.comparison.recommendations.length > 0 && (
-            <Paper
-              elevation={0}
-              sx={{ 
-                p: { xs: 3, md: 4 }, 
-                mb: 4, 
-                borderRadius: 4,
-                border: '1px solid #e2e8f0',
-                bgcolor: 'white'
-              }}
-            >
-              <Box display="flex" alignItems="center" gap={1} sx={{ mb: 3 }}>
-                <LightbulbIcon sx={{ color: '#f59e0b' }} />
-                <Typography variant="h6" sx={{ fontWeight: 700, color: '#0f172a' }}>
-                  Strategic Recommendations
-                </Typography>
-                <Chip 
-                  label={`${result.comparison.recommendations.length} insights`}
-                  size="small"
-                  sx={{ ml: 'auto', bgcolor: '#fef3c7', color: '#d97706' }}
-                />
-              </Box>
+          {/* Strategy (written by AI): overlap check + Fill / Defend / Ignore with next steps */}
+          <Paper
+            elevation={0}
+            sx={{ p: { xs: 3, md: 4 }, mb: 4, borderRadius: 4, border: '1px solid var(--border)', bgcolor: 'var(--surface)' }}
+          >
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 3 }}>
+              <LightbulbIcon sx={{ color: '#f59e0b' }} />
+              <Typography variant="h6" sx={{ fontWeight: 700, color: 'var(--text)' }}>
+                Strategic Recommendations
+              </Typography>
+              <Chip
+                icon={<AutoAwesomeIcon sx={{ fontSize: 14 }} />}
+                label="Written by AI"
+                size="small"
+                sx={{ ml: 'auto', bgcolor: 'var(--accent-soft)', color: '#6366f1', fontWeight: 600 }}
+              />
+            </Box>
 
-              <Grid container spacing={3}>
-                {result.comparison.recommendations.map((rec, idx) => (
-                  <Grid item xs={12} md={6} key={idx}>
-                    <Card 
-                      sx={{ 
-                        p: 3, 
-                        borderRadius: 4,
-                        border: '1px solid #e2e8f0',
-                        bgcolor: '#fafbff',
-                        transition: 'all 0.3s ease',
-                        '&:hover': {
-                          boxShadow: '0 8px 32px rgba(0,0,0,0.06)',
-                          transform: 'translateY(-4px)',
-                          borderColor: '#6366f1'
-                        }
-                      }}
-                    >
-                      <Box display="flex" alignItems="flex-start" gap={1.5}>
-                        <Avatar 
-                          sx={{ 
-                            width: 40, 
-                            height: 40,
-                            bgcolor: '#eef2ff',
-                            color: '#6366f1'
-                          }}
-                        >
-                          <InsightsIcon />
-                        </Avatar>
-                        <Box flex={1}>
-                          <Typography variant="subtitle1" sx={{ fontWeight: 700, color: '#0f172a' }}>
-                            {rec.title}
-                          </Typography>
-                          
-                          <Typography variant="body2" sx={{ mt: 1.5, color: '#475569', lineHeight: 1.6 }}>
-                            {rec.description}
-                          </Typography>
-                          
-                          {rec.missing && rec.missing.length > 0 && (
-                            <Box sx={{ mt: 2 }}>
-                              <Typography variant="caption" sx={{ fontWeight: 600, color: '#64748b' }}>
-                                Related missing services:
-                              </Typography>
-                              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mt: 0.5 }}>
-                                {rec.missing.slice(0, 5).map((item, i) => (
-                                  <Chip key={i} label={item} size="small" variant="outlined" />
-                                ))}
-                              </Box>
-                            </Box>
-                          )}
-                          
-                          <Divider sx={{ my: 2 }} />
-                          <Box display="flex" alignItems="center" gap={1}>
-                            <AutoAwesomeIcon sx={{ fontSize: 16, color: '#6366f1' }} />
-                            <Typography variant="caption" color="text.secondary">
-                              {rec.reason}
-                            </Typography>
-                          </Box>
-                        </Box>
+            {!result.comparison?.strategy ? (
+              <Alert severity="info" sx={{ borderRadius: 3 }}>
+                AI strategy isn't available right now (no AI key, or today's AI limit is used up). Try again later.
+              </Alert>
+            ) : (() => {
+              const strategy = result.comparison.strategy;
+              const levelColor = { High: '#ef4444', Medium: '#f59e0b', Low: '#22c55e' };
+              const columns = [
+                { key: 'fill', title: 'Fill', subtitle: 'Gaps worth adding', color: '#e11d48', icon: <TrendingUpIcon fontSize="small" /> },
+                { key: 'defend', title: 'Defend', subtitle: 'Strengths to push', color: '#16a34a', icon: <SecurityIcon fontSize="small" /> },
+                { key: 'ignore', title: 'Ignore', subtitle: "Doesn't fit you", color: '#64748b', icon: <CancelIcon fontSize="small" /> },
+              ];
+              const toggle = (id) => setOpenStrategy(prev => ({ ...prev, [id]: !prev[id] }));
+
+              return (
+                <>
+                  {/* Overlap gauges + one-line verdict */}
+                  <Box sx={{ p: 2.5, mb: 3, borderRadius: 3, bgcolor: 'rgba(245,158,11,0.10)', border: '1px solid rgba(245,158,11,0.35)',
+                    display: 'flex', gap: 3, alignItems: 'center', flexWrap: { xs: 'wrap', md: 'nowrap' } }}>
+                    {(strategy.overlap || []).length > 0 && (
+                      <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap', justifyContent: 'center', flexShrink: 0, mx: { xs: 'auto', md: 0 } }}>
+                        {strategy.overlap.map((o, i) => (
+                          <OverlapGauge key={i} name={o.competitor} score={o.score} level={o.level}
+                            summary={o.summary} color={levelColor[o.level] || '#64748b'} />
+                        ))}
                       </Box>
-                    </Card>
+                    )}
+                    {strategy.verdict && (
+                      <Box sx={{ minWidth: 0 }}>
+                        <Typography variant="caption" sx={{ fontWeight: 700, color: 'var(--amber)', letterSpacing: 1 }}>VERDICT</Typography>
+                        <Typography variant="body1" sx={{ fontWeight: 600, color: 'var(--text)', lineHeight: 1.6 }}>
+                          {strategy.verdict}
+                        </Typography>
+                        {(strategy.overlap || []).length > 0 && (
+                          <Typography variant="caption" sx={{ color: 'var(--text-3)' }}>
+                            Hover a dial to see why. High overlap = close rival.
+                          </Typography>
+                        )}
+                      </Box>
+                    )}
+                  </Box>
+
+                  {/* Fill | Defend | Ignore: titles only, click one to see why + next steps */}
+                  <Grid container spacing={2}>
+                    {columns.map(col => (
+                      <Grid size={{ xs: 12, md: 4 }} key={col.key}>
+                        <Box sx={{ p: 2, borderRadius: 3, height: '100%', bgcolor: alpha(col.color, 0.04), border: '1px solid', borderColor: alpha(col.color, 0.2) }}>
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mb: 1.5 }}>
+                            <Box sx={{ color: col.color, display: 'flex' }}>{col.icon}</Box>
+                            <Typography variant="subtitle1" sx={{ fontWeight: 700, color: col.color }}>{col.title}</Typography>
+                            <Typography variant="caption" color="text.secondary">· {col.subtitle}</Typography>
+                          </Box>
+
+                          {(strategy[col.key] || []).length === 0 && (
+                            <Typography variant="body2" color="text.secondary" sx={{ fontStyle: 'italic' }}>Nothing here</Typography>
+                          )}
+
+                          {(strategy[col.key] || []).map((rec, i) => {
+                            const id = `${col.key}-${i}`;
+                            const open = openStrategy[id] || false;
+                            const count = (rec.items || []).length;
+                            return (
+                              <Box key={id} sx={{ mb: 1, borderRadius: 2, bgcolor: 'var(--surface)', border: '1px solid var(--border)' }}>
+                                <Box
+                                  onClick={() => toggle(id)}
+                                  sx={{ px: 1.5, py: 1, display: 'flex', alignItems: 'center', gap: 1, cursor: 'pointer', '&:hover': { bgcolor: 'var(--surface-2)' }, borderRadius: 2 }}
+                                >
+                                  <Typography variant="body2" sx={{ fontWeight: 600, color: 'var(--text)', flex: 1 }}>
+                                    {rec.title}
+                                    {col.key === 'ignore' && count > 0 && (
+                                      <Box component="span" sx={{ color: 'var(--text-3)', fontWeight: 500 }}> ({count} items)</Box>
+                                    )}
+                                  </Typography>
+                                  {open ? <ExpandLessIcon sx={{ fontSize: 18, color: 'var(--text-3)' }} /> : <ExpandMoreIcon sx={{ fontSize: 18, color: 'var(--text-3)' }} />}
+                                </Box>
+                                <Collapse in={open}>
+                                  <Box sx={{ px: 1.5, pb: 1.5 }}>
+                                    <Typography variant="body2" sx={{ color: 'var(--text-2)', lineHeight: 1.6 }}>{rec.why}</Typography>
+                                    {count > 0 && (
+                                      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mt: 1 }}>
+                                        {rec.items.map((item, j) => (
+                                          <Chip key={j} label={item} size="small" variant="outlined" sx={{ color: col.color, borderColor: alpha(col.color, 0.4) }} />
+                                        ))}
+                                      </Box>
+                                    )}
+                                    {(rec.steps || []).length > 0 && (
+                                      <Box sx={{ mt: 1.5 }}>
+                                        <Typography variant="caption" sx={{ fontWeight: 700, color: 'var(--text-3)' }}>Next steps</Typography>
+                                        <Box component="ol" sx={{ m: 0, mt: 0.5, pl: 2.5 }}>
+                                          {rec.steps.map((step, j) => (
+                                            <Typography component="li" variant="body2" key={j} sx={{ color: 'var(--text-2)', mb: 0.5 }}>{step}</Typography>
+                                          ))}
+                                        </Box>
+                                      </Box>
+                                    )}
+                                  </Box>
+                                </Collapse>
+                              </Box>
+                            );
+                          })}
+                        </Box>
+                      </Grid>
+                    ))}
                   </Grid>
-                ))}
-              </Grid>
-            </Paper>
-          )}
+                </>
+              );
+            })()}
+          </Paper>
 
           {/* Footer Action Bar */}
           <Paper
@@ -891,20 +1036,20 @@ const Comparison = () => {
             sx={{ 
               p: 3, 
               borderRadius: 4,
-              border: '1px solid #e2e8f0',
-              bgcolor: 'white',
+              border: '1px solid var(--border)',
+              bgcolor: 'var(--surface)',
               textAlign: 'center'
             }}
           >
-            <Box display="flex" justifyContent="center" gap={2} flexWrap="wrap">
+            <Box sx={{ display: 'flex', justifyContent: 'center', gap: 2, flexWrap: 'wrap' }}>
               <Button 
                 variant="outlined" 
                 startIcon={<DownloadIcon />}
                 onClick={handleDownload}
                 sx={{ 
                   borderRadius: 3,
-                  borderColor: '#e2e8f0',
-                  color: '#0f172a',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text)',
                   '&:hover': { borderColor: '#6366f1', color: '#6366f1' }
                 }}
               >

@@ -21,16 +21,21 @@ class CleanerAgent(BaseAgent):
                     "company": data.get("company_name", "Unknown"),
                     "url": item.get("url"),
                     "scraped_at": datetime.now().isoformat(),
+                    "about": data.get("about", ""),               # what the company does
+                    "meta_description": data.get("meta_description", ""),
                     
                     # Business Intelligence
                     "company_size": data.get("company_size", {}),
                     "founded_year": data.get("founded_year", "Unknown"),
                     "headquarters": data.get("headquarters", {}),
-                    "industry": data.get("industry_sector", []),
+                    "industry": data.get("industry") or data.get("industry_sector", []),
                     "business_model": data.get("business_model", {}),
                     
                     # Team
                     "leadership": data.get("leadership_team", []),
+                    "founders": data.get("founders", []),
+                    "business_type": data.get("business_type", ""),
+                    "read_by": data.get("read_by", "basic"),
                     "team_size": data.get("team_size", 0),
                     "departments": data.get("departments", []),
                     
@@ -62,6 +67,8 @@ class CleanerAgent(BaseAgent):
                     
                     # Online Presence
                     "social_links": data.get("social_links", {}),
+                    "contact": data.get("contact", {}),            # emails, phones, social links
+                    "pages_read": data.get("pages_read", []),      # which website pages were read
                     "has_careers_page": data.get("careers_page", False)
                 }
                 cleaned.append(cleaned_item)

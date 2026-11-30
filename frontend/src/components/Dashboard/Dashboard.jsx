@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+import axios from 'axios';
 import { Box, Grid, Typography, Container } from '@mui/material';
 import { motion } from 'framer-motion';
 import ExecutiveSummary from './ExecutiveSummary';
@@ -17,7 +18,24 @@ import CompetitorDetails from './CompetitorDetails';
 import IndustryAnalysis from './IndustryAnalysis';
 import { getSizeLabels } from '../../utils/companySize';
 
+const API_URL = 'http://localhost:8000/api';
+
 const Dashboard = ({ analysis, cleanedData, techData, trendingTech, companyCount, totalTech }) => {
+  // AI-written insights (SWOT, recommendations, roadmap...) from the real data.
+  // null while loading or when no AI is available: sections then show their built-in text.
+  const [ai, setAi] = useState(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  useEffect(() => {
+    if (!cleanedData?.length) return;
+    let cancelled = false;
+    setAiLoading(true);
+    axios.post(`${API_URL}/insights`, { analysis, companies: cleanedData })
+      .then(res => { if (!cancelled) setAi(res.data.insights || null); })
+      .catch(() => { if (!cancelled) setAi(null); })
+      .finally(() => { if (!cancelled) setAiLoading(false); });
+    return () => { cancelled = true; };
+  }, [analysis, cleanedData]);
+
   // Loading state
   if (!analysis && !cleanedData) {
     return (
@@ -54,11 +72,17 @@ const Dashboard = ({ analysis, cleanedData, techData, trendingTech, companyCount
     >
       <Container maxWidth="xl" sx={{ py: 3 }}>
         {/* Executive Summary */}
-        <ExecutiveSummary 
+        <ExecutiveSummary ai={ai} 
           analysis={analysis} 
           cleanedData={cleanedData} 
           companyCount={companyCount} 
         />
+
+        {aiLoading && (
+          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
+            ✨ Writing AI insights from your data…
+          </Typography>
+        )}
 
         {/* KPI Cards */}
         <KPICards data={kpiData} />
@@ -66,10 +90,10 @@ const Dashboard = ({ analysis, cleanedData, techData, trendingTech, companyCount
         {/* Two Column Layout */}
         <Grid container spacing={3} sx={{ mt: 1 }}>
           <Grid item xs={12} md={6}>
-            <MarketOpportunities analysis={analysis} cleanedData={cleanedData} />
+            <MarketOpportunities ai={ai} analysis={analysis} cleanedData={cleanedData} />
           </Grid>
           <Grid item xs={12} md={6}>
-            <RiskAnalysis analysis={analysis} cleanedData={cleanedData} />
+            <RiskAnalysis ai={ai} analysis={analysis} cleanedData={cleanedData} />
           </Grid>
         </Grid>
 
@@ -94,7 +118,7 @@ const Dashboard = ({ analysis, cleanedData, techData, trendingTech, companyCount
 
         {/* SWOT Analysis */}
         <Box sx={{ mt: 3 }}>
-          <SWOTAnalysis analysis={analysis} cleanedData={cleanedData} />
+          <SWOTAnalysis ai={ai} analysis={analysis} cleanedData={cleanedData} />
         </Box>
 
         {/* Industry Analysis */}
@@ -113,17 +137,17 @@ const Dashboard = ({ analysis, cleanedData, techData, trendingTech, companyCount
 
         {/* Strategic Recommendations */}
         <Box sx={{ mt: 3 }}>
-          <StrategicRecommendations analysis={analysis} cleanedData={cleanedData} />
+          <StrategicRecommendations ai={ai} analysis={analysis} cleanedData={cleanedData} />
         </Box>
 
         {/* Roadmap */}
         <Box sx={{ mt: 3 }}>
-          <Roadmap analysis={analysis} cleanedData={cleanedData} />
+          <Roadmap ai={ai} analysis={analysis} cleanedData={cleanedData} />
         </Box>
 
         {/* AI Insights */}
         <Box sx={{ mt: 3 }}>
-          <AIInsights analysis={analysis} cleanedData={cleanedData} />
+          <AIInsights ai={ai} analysis={analysis} cleanedData={cleanedData} />
         </Box>
 
         {/* Competitor Details */}

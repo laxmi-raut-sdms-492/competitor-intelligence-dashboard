@@ -8,12 +8,12 @@ import {
   Insights as InsightsIcon
 } from '@mui/icons-material';
 
-const AIInsights = ({ analysis, cleanedData }) => {
+const AIInsights = ({ analysis, cleanedData, ai }) => {
   const allServices = cleanedData?.flatMap(c => c.services || []) || [];
   const allTech = cleanedData?.flatMap(c => c.tech_stack || []) || [];
   const totalCompanies = cleanedData?.length || 0;
 
-  const insights = [
+  const builtInInsights = [
     {
       title: 'Competitive Landscape',
       description: `${totalCompanies} competitors identified in the market`,
@@ -51,6 +51,12 @@ const AIInsights = ({ analysis, cleanedData }) => {
       icon: <LightbulbIcon />
     }
   ];
+
+
+  const categoryIcon = { Opportunity: <LightbulbIcon />, Trend: <TrendingUpIcon />, Strategy: <LightbulbIcon /> };
+  const aiInsights = (ai?.key_insights || []).map(i => ({ ...i, icon: categoryIcon[i.category] || <InsightsIcon /> }));
+  // AI-written from the real data when available, else the built-in text
+  const insights = aiInsights.length ? aiInsights : builtInInsights;
 
   const getPriorityColor = (priority) => {
     switch(priority?.toLowerCase()) {
@@ -117,11 +123,13 @@ const AIInsights = ({ analysis, cleanedData }) => {
                             fontWeight: 600
                           }} 
                         />
-                        <Chip 
-                          label={`${insight.confidence}%`} 
-                          size="small" 
-                          sx={{ bgcolor: 'rgba(99,102,241,0.1)', color: '#6366f1', height: 18, fontSize: '9px' }} 
-                        />
+                        {insight.confidence != null && (
+                          <Chip 
+                            label={`${insight.confidence}%`} 
+                            size="small" 
+                            sx={{ bgcolor: 'rgba(99,102,241,0.1)', color: '#6366f1', height: 18, fontSize: '9px' }} 
+                          />
+                        )}
                       </Box>
                     </Box>
                     <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>

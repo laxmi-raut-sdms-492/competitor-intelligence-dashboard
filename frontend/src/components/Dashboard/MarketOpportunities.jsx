@@ -3,7 +3,7 @@ import { Box, Card, CardContent, Typography, Chip } from '@mui/material';
 import { motion } from 'framer-motion';
 import { TrendingUp as TrendingUpIcon, Lightbulb as LightbulbIcon } from '@mui/icons-material';
 
-const MarketOpportunities = ({ analysis, cleanedData }) => {
+const MarketOpportunities = ({ analysis, cleanedData, ai }) => {
   const allServices = cleanedData?.flatMap(c => c.services || []) || [];
   const serviceCounts = {};
   allServices.forEach(s => {
@@ -15,7 +15,7 @@ const MarketOpportunities = ({ analysis, cleanedData }) => {
     .map(([name]) => name)
     .slice(0, 3);
 
-  const opportunities = [
+  const builtInOpportunities = [
     {
       title: 'Service Portfolio Expansion',
       description: `${rareServices.length > 0 ? `Opportunities in: ${rareServices.join(', ')}` : 'Differentiate with unique services'}`,
@@ -41,6 +41,9 @@ const MarketOpportunities = ({ analysis, cleanedData }) => {
       reasoning: 'Identified through client gap analysis'
     }
   ];
+
+  // AI-written from the real data when available, else the built-in text
+  const opportunities = ai?.market_opportunities?.length ? ai.market_opportunities : builtInOpportunities;
 
   const getPriorityColor = (priority) => {
     switch(priority?.toLowerCase()) {
@@ -87,11 +90,13 @@ const MarketOpportunities = ({ analysis, cleanedData }) => {
                     fontWeight: 600
                   }} 
                 />
-                <Chip 
-                  label={`${opp.confidence}% confidence`} 
-                  size="small" 
-                  sx={{ bgcolor: 'rgba(99,102,241,0.1)', color: '#6366f1' }} 
-                />
+                {opp.confidence != null && (
+                  <Chip 
+                    label={`${opp.confidence}% confidence`} 
+                    size="small" 
+                    sx={{ bgcolor: 'rgba(99,102,241,0.1)', color: '#6366f1' }} 
+                  />
+                )}
                 <Chip 
                   label={opp.impact} 
                   size="small" 

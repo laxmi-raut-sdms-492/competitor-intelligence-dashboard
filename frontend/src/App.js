@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { ThemeProvider, createTheme } from '@mui/material/styles';
 import { CssBaseline, Box, Container, Typography, Paper, Grid, Card, CardContent, Chip, Button, TextField, LinearProgress, Avatar, Divider, Accordion, AccordionSummary, AccordionDetails, CircularProgress, IconButton, Badge } from '@mui/material';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -9,7 +9,10 @@ import axios from 'axios';
 import CompanyDiscovery from './components/CompanyDiscovery';
 import Comparison from './components/Comparison';
 import Dashboard from './components/Dashboard';
-import { getSizeLabels } from './utils/companySize';
+import Companies from './components/Companies';
+import MarketDashboard from './components/MarketDashboard';
+import { getSizeLabels, getCompanySize } from './utils/companySize';
+import ExpandableText from './components/common/ExpandableText';
 
 // Icons
 import { 
@@ -27,7 +30,10 @@ import {
   Search as SearchIcon,
   Notifications as NotificationsIcon,
   Person as PersonIcon,
-  Compare as CompareIcon
+  Compare as CompareIcon,
+  DarkMode as DarkModeIcon,
+  LightMode as LightModeIcon,
+  Insights as InsightsIcon
 } from '@mui/icons-material';
 
 const API_URL = 'http://localhost:8000/api';
@@ -45,13 +51,20 @@ const TECH_COLORS = {
   'OpenAI': '#412991', 'LangChain': '#1C3C6C', 'LLM': '#7C3AED'
 };
 
-const theme = createTheme({
+// MUI theme for light or dark mode. Page colours come from CSS variables in theme.css;
+// this makes MUI's own parts (inputs, menus, tables, tooltips) match.
+const makeTheme = (mode) => createTheme({
   palette: {
-    mode: 'light',
+    mode,
     primary: { main: '#6366f1', light: '#818cf8', dark: '#4f46e5' },
     secondary: { main: '#8b5cf6', light: '#a78bfa', dark: '#7c3aed' },
-    background: { default: '#f8fafc', paper: '#ffffff' },
-    text: { primary: '#0f172a', secondary: '#475569' }
+    background: mode === 'dark'
+      ? { default: '#0d0c18', paper: '#17162a' }
+      : { default: '#f4f3fb', paper: '#ffffff' },
+    text: mode === 'dark'
+      ? { primary: '#eceaf7', secondary: '#b9b6d0' }
+      : { primary: '#0f172a', secondary: '#475569' },
+    divider: mode === 'dark' ? '#2c2a47' : '#e6e3f3',
   },
   shape: { borderRadius: 12 },
   typography: {
@@ -59,12 +72,29 @@ const theme = createTheme({
   }
 });
 
+// Light / dark: the user's choice is remembered; otherwise follow the computer's setting
+const initialMode = () => {
+  try {
+    const saved = localStorage.getItem('themeMode');
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch { /* storage not available */ }
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+};
+
 function App() {
   const [urls, setUrls] = useState('');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
   const [reports, setReports] = useState([]);
-  const [activeTab, setActiveTab] = useState('analyze');
+  const [activeTab, setActiveTab] = useState('market');
+  const [mode, setMode] = useState(initialMode);
+  const theme = useMemo(() => makeTheme(mode), [mode]);
+  useEffect(() => { document.documentElement.dataset.theme = mode; }, [mode]);
+  const toggleMode = () => {
+    const next = mode === 'dark' ? 'light' : 'dark';
+    setMode(next);
+    try { localStorage.setItem('themeMode', next); } catch { /* fine */ }
+  };
   const [error, setError] = useState(null);
   const [backendStatus, setBackendStatus] = useState('checking');
   const [expandedCompanies, setExpandedCompanies] = useState({});
@@ -154,14 +184,13 @@ function App() {
   return (
     <ThemeProvider theme={theme}>
       <CssBaseline />
-      <Box sx={{ display: 'flex', minHeight: '100vh', bgcolor: '#f8fafc' }}>
+      <Box sx={{ display: 'flex', minHeight: '100vh', bgcolor: 'var(--bg)' }}>
         {/* Sidebar */}
         <Box
           sx={{
             width: 260,
             minWidth: 260,
-            bgcolor: 'white',
-            borderRight: '1px solid #e2e8f0',
+            bgcolor: 'var(--sidebar)',           /* dark sidebar in both modes */
             height: '100vh',
             position: 'sticky',
             top: 0,
@@ -170,15 +199,23 @@ function App() {
           }}
         >
           <Box sx={{ p: 3 }}>
-            <Box display="flex" alignItems="center" gap={1.5} mb={4}>
-             
-              <Typography variant="h6" sx={{ fontWeight: 700, fontSize: '16px' }}>
-                Competitor Intel
-              </Typography>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 4 }}>
+              <Avatar sx={{ width: 36, height: 36, background: 'linear-gradient(135deg, #6366f1, #14b8a6)' }}>
+                <InsightsIcon fontSize="small" />
+              </Avatar>
+              <Box>
+                <Typography variant="h6" sx={{ fontWeight: 800, fontSize: '16px', color: 'white', lineHeight: 1.2 }}>
+                  Competitor Intel
+                </Typography>
+                <Typography variant="caption" sx={{ color: 'var(--sidebar-muted)' }}>Know your market</Typography>
+              </Box>
             </Box>
 
-            <Box display="flex" flexDirection="column" gap={0.5}>
-              {['analyze', 'comparison', 'dashboard'].map((tab) => (
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+              {/* The old 'analyze' and 'dashboard' tabs are hidden (their code is kept below);
+                  'companies' replaces both. Add them back to this list to show them again.
+                  'market' is the new Dashboard (charts of the saved companies). */}
+              {['market', 'companies', 'comparison'].map((tab) => (
                 <motion.button
                   key={tab}
                   whileHover={{ x: 4 }}
@@ -190,7 +227,7 @@ function App() {
                     borderRadius: '10px',
                     border: 'none',
                     background: activeTab === tab ? 'linear-gradient(135deg, #6366f1, #8b5cf6)' : 'transparent',
-                    color: activeTab === tab ? 'white' : '#475569',
+                    color: activeTab === tab ? 'white' : 'var(--sidebar-text)',
                     fontWeight: 600,
                     fontSize: '14px',
                     cursor: 'pointer',
@@ -198,12 +235,16 @@ function App() {
                     alignItems: 'center',
                     gap: '12px',
                     transition: 'all 0.2s ease',
-                    boxShadow: activeTab === tab ? '0 4px 16px rgba(99,102,241,0.3)' : 'none'
+                    boxShadow: activeTab === tab ? '0 4px 16px rgba(99,102,241,0.45)' : 'none'
                   }}
                 >
+                  {tab === 'market' && <DashboardIcon />}
+                  {tab === 'companies' && <BusinessIcon />}
                   {tab === 'analyze' && <SearchIcon />}
                   {tab === 'comparison' && <CompareIcon />}
                   {tab === 'dashboard' && <DashboardIcon />}
+                  {tab === 'market' && 'Dashboard'}
+                  {tab === 'companies' && 'Competitors'}
                   {tab === 'analyze' && 'Analyze'}
                   {tab === 'comparison' && 'Compare'}
                   {tab === 'dashboard' && 'Dashboard'}
@@ -220,26 +261,31 @@ function App() {
           {/* Top Navigation */}
           <Box
             sx={{
-              bgcolor: 'white',
-              borderBottom: '1px solid #e2e8f0',
+              borderBottom: '1px solid var(--border)',
               px: { xs: 2, md: 4 },
               py: 2,
               position: 'sticky',
               top: 0,
               zIndex: 1100,
               backdropFilter: 'blur(12px)',
-              bgcolor: 'rgba(255,255,255,0.8)'
+              bgcolor: mode === 'dark' ? 'rgba(13,12,24,0.8)' : 'rgba(255,255,255,0.8)'
             }}
           >
-            <Box display="flex" alignItems="center" justifyContent="space-between">
-              <Box display="flex" alignItems="center" gap={2}>
+            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
                 <Typography variant="h6" sx={{ fontWeight: 700, fontSize: { xs: '16px', md: '20px' } }}>
+                  {activeTab === 'market' && 'Dashboard'}
+                  {activeTab === 'companies' && 'Competitors'}
                   {activeTab === 'analyze' && ' Competitor Analysis'}
                   {activeTab === 'comparison' && ' Company Comparison'}
                   {activeTab === 'dashboard' && 'Intelligence Dashboard'}
                 </Typography>
               </Box>
-              <Box display="flex" alignItems="center" gap={1}>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                <IconButton onClick={toggleMode} size="small" title={mode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                  sx={{ border: '1px solid var(--border)', color: 'var(--text-2)' }}>
+                  {mode === 'dark' ? <LightModeIcon fontSize="small" /> : <DarkModeIcon fontSize="small" />}
+                </IconButton>
                 <Chip
                   label={backendStatus === 'connected' ? '🟢 Live' : '🔴 Offline'}
                   size="small"
@@ -257,6 +303,31 @@ function App() {
           {/* Page Content */}
           <Box sx={{ p: { xs: 2, md: 4 } }}>
             <AnimatePresence mode="wait">
+              {activeTab === 'market' && (
+                <motion.div
+                  key="market"
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -10 }}
+                  transition={{ duration: 0.3 }}
+                >
+                  <MarketDashboard />
+                </motion.div>
+              )}
+
+              {activeTab === 'companies' && (
+                <motion.div
+                  key="companies"
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -10 }}
+                  transition={{ duration: 0.3 }}
+                >
+                  <Companies />
+                </motion.div>
+              )}
+
+              {/* Hidden: old Analyze tab (replaced by Companies) */}
               {activeTab === 'analyze' && (
                 <motion.div
                   key="analyze"
@@ -427,12 +498,27 @@ function App() {
                                           <Paper sx={{ p: 2, borderRadius: 2, bgcolor: '#f8fafc', mt: 0.5 }}>
                                             <div><strong>Name:</strong> {data.company_name || 'N/A'}</div>
                                             <div><strong>Founded:</strong> {data.founded_year || 'Unknown'}</div>
+                                            {getCompanySize(data) !== 'Unknown' && (
+                                              <div>
+                                                <strong>Size:</strong> {getCompanySize(data)}
+                                                {data.company_size?.employee_range && ` (${data.company_size.employee_range})`}
+                                              </div>
+                                            )}
+                                            {data.founders?.length > 0 && (
+                                              <div><strong>Founder / CEO:</strong> {data.founders.join(', ')}</div>
+                                            )}
+                                            {data.headquarters && typeof data.headquarters === 'string' && (
+                                              <div><strong>Headquarters:</strong> {data.headquarters}</div>
+                                            )}
+                                            {data.business_type && (
+                                              <div><strong>Type:</strong> {data.business_type}</div>
+                                            )}
                                           </Paper>
                                         </Grid>
                                         <Grid item xs={12} md={6}>
                                           <Typography variant="caption" sx={{ fontWeight: 600, color: '#6366f1' }}>About</Typography>
                                           <Paper sx={{ p: 2, borderRadius: 2, bgcolor: '#f8fafc', mt: 0.5 }}>
-                                            <div>{data.about ? data.about.substring(0, 150) + '...' : 'N/A'}</div>
+                                            <ExpandableText text={data.about} limit={150} />
                                           </Paper>
                                         </Grid>
                                       </Grid>
@@ -512,12 +598,12 @@ function App() {
                                         {isExpanded ? '▼' : '▶'}
                                       </motion.button>
                                     </Box>
-                                    <Box sx={{ mt: 1, fontSize: '13px', color: '#475569' }}>
+                                    <Box sx={{ mt: 1, fontSize: '13px', color: '#475569', display: 'flex', gap: 2, flexWrap: 'wrap' }}>
                                       {company.founded_year && company.founded_year !== "Unknown" && (
-                                        <span><strong></strong> {company.founded_year} </span>
+                                        <span><strong>Founded:</strong> {company.founded_year}</span>
                                       )}
-                                      {company.team_size && company.team_size.count && (
-                                        <span><strong></strong> {company.team_size.count} </span>
+                                      {getCompanySize(company) !== 'Unknown' && (
+                                        <span><strong>Size:</strong> {getCompanySize(company)}</span>
                                       )}
                                     </Box>
                                     <Box sx={{ mt: 1 }}>
@@ -583,9 +669,7 @@ function App() {
                                           <Box sx={{ mb: 1 }}><strong>📋 Projects:</strong> {projects.length}</Box>
                                         )}
                                         {company.about && company.about !== "No about information available" && (
-                                          <Box sx={{ mt: 1, color: '#475569', fontSize: '12px' }}>
-                                            {company.about.substring(0, 200)}...
-                                          </Box>
+                                          <ExpandableText text={company.about} limit={200} sx={{ mt: 1, color: '#475569', fontSize: '12px' }} />
                                         )}
                                       </motion.div>
                                     )}
@@ -613,6 +697,7 @@ function App() {
                 </motion.div>
               )}
 
+              {/* Hidden: old Dashboard tab (SWOT, opportunities, roadmap...) */}
               {activeTab === 'dashboard' && (
                 <motion.div
                   key="dashboard"

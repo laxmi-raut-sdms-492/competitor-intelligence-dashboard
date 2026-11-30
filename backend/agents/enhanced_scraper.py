@@ -11,6 +11,49 @@ import requests
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin, urlparse
 from .base_agent import BaseAgent
+from .site_crawler import SiteCrawler, JUNK_LINK_TEXT
+from .google_company_info import lookup_company_info, find_founders
+from . import ai_reader
+from concurrent.futures import ThreadPoolExecutor
+
+# Terms whose spelling needs a special pattern to avoid false matches
+# (e.g. "Go" in "Google", "Express" in "express delivery").
+SPECIAL_TERM_PATTERNS = {
+    'Go': r'\bGolang\b|\bGo(?=\s+(?:language|lang|developers?|programming|microservices)\b)',
+    'Express': r'\bExpress\.?js\b',
+    'Spark': r'\b(?:Apache\s+Spark|PySpark)\b|\bSpark(?=\s+(?:SQL|Streaming|jobs?|clusters?)\b)',
+    '.NET': r'(?<![A-Za-z0-9])(?:ASP)?\.NET\b',
+    'C#': r'(?<![A-Za-z0-9])C#(?![A-Za-z0-9#])',
+    'Node.js': r'\bNode(?:\.js|JS|\s+JS)\b',
+    'Vue.js': r'\bVue(?:\.js|JS)?\b',
+    'Next.js': r'\bNext(?:\.js|JS)\b',
+    'PowerBI': r'\bPower\s?BI\b',
+    'PostgreSQL': r'\bPostgre(?:SQL|s)\b|\bPostgres\b',
+    'Kubernetes': r'\bKubernetes\b|\bK8s\b',
+    'Scikit-learn': r'\b[Ss]cikit-learn\b',
+}
+# Ordinary English words or short names: only match with exact capitals
+CASE_SENSITIVE_TERMS = {'React', 'Rust', 'Pandas', 'Flask', 'Swift', 'Oracle', 'Gemini',
+                        'Python', 'Java', 'Angular', 'Spring Boot', 'Snowflake', 'Express'}
+_TERM_CACHE: Dict[tuple, Any] = {}
+
+
+def find_terms(text: str, terms: List[str]) -> List[str]:
+    """Return the terms that appear in text as whole words (not inside other words).
+    Short names (4 letters or fewer, e.g. AI, AWS, Git) must match capitals exactly."""
+    found = []
+    for term in terms:
+        key = (term,)
+        if key not in _TERM_CACHE:
+            if term in SPECIAL_TERM_PATTERNS:
+                pattern = re.compile(SPECIAL_TERM_PATTERNS[term])
+            else:
+                flags = 0 if (len(term) <= 4 or term in CASE_SENSITIVE_TERMS) else re.IGNORECASE
+                pattern = re.compile(r'(?<![A-Za-z0-9])' + re.escape(term) + r'(?![A-Za-z0-9])', flags)
+            _TERM_CACHE[key] = pattern
+        if _TERM_CACHE[key].search(text):
+            found.append(term)
+    return found
 
 class EnhancedScraperAgent(BaseAgent):
     def __init__(self):
@@ -19,7 +62,6 @@ class EnhancedScraperAgent(BaseAgent):
         self.session.headers.update({
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
         })
-        self.visited_urls = set()
         
         # Keywords to filter out (navigation, footer, generic)
         self.skip_keywords = [
@@ -76,115 +118,353 @@ class EnhancedScraperAgent(BaseAgent):
     async def process(self, input_data: Dict) -> Dict:
         urls = input_data.get("urls", [])
         self.log(f"Starting enhanced scrape of {len(urls)} companies")
-        
-        results = []
-        for url in urls:
-            try:
-                data = await self._scrape_company(url)
-                results.append({"url": url, "data": data, "status": "success"})
-                await asyncio.sleep(1)
-            except Exception as e:
-                self.log(f"Error: {str(e)}")
-                results.append({"url": url, "error": str(e), "status": "failed"})
-        
-        return {"scraped_data": results, "total": len(results)}
-    
-    async def _scrape_company(self, url: str) -> Dict:
-        """Scrape company data from multiple pages with improved filtering"""
-        
-        # 1. Scrape homepage
-        home_data = await self._scrape_page(url)
-        
-        # 2. Try to find and scrape services page
-        services_data = await self._find_and_scrape_page(url, ['services', 'solutions', 'what-we-do'])
-        
-        # 3. Try to find and scrape about page
-        about_data = await self._find_and_scrape_page(url, ['about', 'about-us', 'company', 'who-we-are', 'our-story'])
 
-        # 4. Pages that often mention team size / founding (used only for company size)
-        careers_data = await self._find_and_scrape_page(url, ['careers', 'jobs', 'join-us'])
-        team_data = await self._find_and_scrape_page(url, ['team', 'our-team', 'people'])
-        
-        # Merge all text
-        combined_text = " ".join([
-            home_data.get('text', ''),
-            services_data.get('text', ''),
-            about_data.get('text', '')
-        ])
-        
-        # Extract services with improved filtering
-        services = self._extract_services_clean(combined_text, home_data.get('soup'), services_data.get('soup'))
-        
-        # Extract tech stack
-        tech_stack = self._extract_tech_clean(combined_text)
-        
-        # Extract clients
-        clients = self._extract_clients_clean(combined_text, home_data.get('soup'))
-        
-        # Extract company name
-        company_name = self._extract_company_name_clean(home_data.get('soup'), url)
-        
-        # Extract about
-        about = self._extract_about_clean(home_data.get('soup'), about_data.get('soup'), combined_text)
-        
-        # Extract founded year
-        founded_year = self._extract_founded_year_clean(combined_text)
+        # All companies are read at the same time, in background threads,
+        # so the server stays responsive while a long read is running.
+        results = await asyncio.gather(*[asyncio.to_thread(self._scrape_one_safe, url) for url in urls])
+        return {"scraped_data": list(results), "total": len(results)}
 
-        # Classify company size (Startup / Small / Medium / Enterprise / Unknown)
-        size_text = " ".join([combined_text, careers_data.get('text', ''), team_data.get('text', '')])
-        wikidata = self._lookup_wikidata(company_name, url, home_data.get('title') or '')
+    def _scrape_one_safe(self, url: str) -> Dict:
+        try:
+            return {"url": url, "data": self._scrape_company(url), "status": "success"}
+        except Exception as e:
+            self.log(f"Error: {str(e)}")
+            return {"url": url, "error": str(e), "status": "failed"}
+
+    def _scrape_company(self, url: str) -> Dict:
+        """Read the important pages of the website (see site_crawler.py) and extract company data."""
+        pages = SiteCrawler(url, log=self.log).crawl()
+        if not pages:
+            raise Exception("Could not open the website")
+
+        home = pages[0]
+
+        def of_kind(*kinds):
+            return [p for p in pages if p['kind'] in kinds]
+
+        service_pages = of_kind('services', 'products')
+        about_pages = of_kind('about')
+        client_pages = of_kind('clients')
+        team_pages = of_kind('team')
+
+        # Text from the pages that describe the company itself
+        main_text = " ".join(p['text'] for p in [home] + service_pages + about_pages + of_kind('industries'))
+        all_text = " ".join(p['text'] for p in pages)
+
+        # Services, in order of trust:
+        # 1. What the site itself lists under its Services menu / section (any names, any business)
+        # 2. The main heading of each service page
+        # 3. Only if the site has no clear Services list: the older guesses (keyword list, page sections)
+        menu_services = []
+        for p in [home] + service_pages:
+            menu_services.extend(self._clean_menu_label(label) for _, label in p.get('service_links', []))
+        named_urls = {u.rstrip('/') for p in [home] + service_pages for u, _ in p.get('service_links', [])}
+        unnamed_pages = [p for p in service_pages if p['url'].rstrip('/') not in named_urls]
+        services = [s for s in menu_services if s] + self._service_page_headings(unnamed_pages)
+        if len([s for s in menu_services if s]) < 3:
+            guessed = self._extract_services_clean(main_text, home['soup'], *[p['soup'] for p in service_pages])
+            services += [n for n in (self._clean_service_name(x) for x in guessed) if n]
+        services = self._dedupe(services)
+
+        # Technologies: anywhere on the pages read (whole words only)
+        tech_stack = self._extract_tech_clean(all_text)
+
+        # Clients: home page and case-study / client pages
+        company_name = self._extract_company_name_clean(home['soup'], home['url'])
+
+        # Clients: case-study headings, client logo names, and "trusted by X, Y" phrases
+        clients = self._case_study_clients(client_pages)
+        for p in [home] + client_pages:
+            clients.extend(self._logo_clients(p['soup']))
+            clients.extend(self._trusted_by_clients(p['text']))
+        own = company_name.lower()
+        clients = list(dict.fromkeys(
+            c for c in clients
+            if self._looks_like_name(c) and c.lower() not in own and own not in c.lower()
+        ))
+
+        about = self._company_description(home, about_pages, main_text, company_name)
+        # Founded year: only the homepage and about pages talk about the company's history
+        history_text = " ".join(p['text'] for p in [home] + about_pages)
+        founded_year = self._extract_founded_year_clean(history_text)
+
+        # Company size (Startup / Small / Medium / Enterprise / Unknown)
+        size_text = " ".join([main_text] + [p['text'] for p in of_kind('careers', 'team')])
+        # Google (founded, size, founder, HQ, type) and Wikidata are looked up at the same time
+        city = self._company_city(pages)
+        # AI reading of the pages runs alongside (Gemini, else Gemma, else none: see ai_reader.py)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            google_job = pool.submit(lookup_company_info, company_name, home['url'], city)
+            wikidata_job = pool.submit(self._lookup_wikidata, company_name, url, home.get('title') or '')
+            ai_job = pool.submit(ai_reader.read_company, pages, company_name, home['url'])
+            google, wikidata = google_job.result(), wikidata_job.result()
+            ai, read_by = ai_job.result()
+        ai = ai or {}
+
+        # The AI's reading (checked against the page text) replaces the rule-based lists;
+        # the rules are kept as a backup when the AI isn't available or finds nothing
+        # Services: the site's own Services menu stays (complete and exact); the AI adds what it found
+        menu_list = [s for s in menu_services if s]
+        services = self._dedupe((menu_list if len(menu_list) >= 3 else []) + (ai.get("services") or services))
+        products = ai.get("products", [])
+        tech_stack = ai.get("technologies") or tech_stack
+        clients = ai.get("clients") or clients
+        if ai.get("description") and not home.get('description'):
+            about = ai["description"]          # the site's own Google description still comes first
+        if founded_year == "Unknown" and ai.get("founded_year"):
+            founded_year = ai["founded_year"]   # stated on the website, found by the AI
+
+        # Founded year: the website's own clear statement, then Google, then Wikidata, then weak hints
+        if founded_year == "Unknown" and google.get("founded_year"):
+            founded_year = google["founded_year"]
         if founded_year == "Unknown" and wikidata.get("founded_year"):
             founded_year = wikidata["founded_year"]
-        team_count = self._count_team_members(team_data)
-        company_size = self._extract_company_size(size_text, founded_year, wikidata, team_count)
+        if founded_year == "Unknown":
+            founded_year = self._find_year(history_text, self.FOUNDED_WEAK) or "Unknown"
+        team_count = self._count_team_members(team_pages[0] if team_pages else {})
+        company_size = self._extract_company_size(size_text, founded_year, wikidata, team_count, google)
 
-        # Extract industry
-        industry = self._extract_industry_clean(combined_text)
-        
+        # Founder / CEO: named on the company's own About/Team pages first, then Google.
+        # Testimonials are removed first: they are signed by clients ("Jane Doe, Founder of X").
+        people_text = [self._text_without_quotes(p['soup']) for p in about_pages + team_pages]
+        founders = find_founders(people_text, company_name) or ai.get("founders") or google.get("founders", [])
+        headquarters = google.get("headquarters") or city
+        business_type = google.get("business_type") or ai.get("business_type", "")
+
+        industry = ai.get("industries") or self._extract_industry_clean(main_text)
+
         return {
             "company_name": company_name,
             "url": url,
-            "services": services[:20],
+            "services": services[:30],
+            "products": products,
             "tech_stack": tech_stack[:15],
             "clients": {"names": clients[:15]},
             "about": about[:500],
             "founded_year": founded_year,
             "company_size": company_size,
+            "founders": founders,
+            "headquarters": headquarters,
+            "business_type": business_type,
             "industry": industry[:10],
-            "page_title": home_data.get('title', ''),
-            "meta_description": home_data.get('description', '')
+            "page_title": home.get('title', ''),
+            "meta_description": home.get('description', ''),
+            "pages_read": [{"url": p['url'], "kind": p['kind']} for p in pages],
+            "read_by": read_by,    # "gemini", "gemma" or "basic" (no AI)
+            "contact": self._extract_contact(pages, home['url']),
         }
-    
-    async def _scrape_page(self, url: str) -> Dict:
-        try:
-            response = self.session.get(url, timeout=10)
-            if response.status_code != 200:
-                return {}
-            
-            soup = BeautifulSoup(response.text, 'html.parser')
-            text = soup.get_text()
-            text = re.sub(r'\s+', ' ', text).strip()
-            
-            return {
-                'soup': soup,
-                'text': text,
-                'title': soup.title.string if soup.title else '',
-                'description': self._get_meta_description(soup)
-            }
-        except:
-            return {}
-    
-    async def _find_and_scrape_page(self, base_url: str, paths: List[str]) -> Dict:
-        for path in paths:
-            for prefix in ['', '/', '/en/', '/us/', '/global/']:
-                url = urljoin(base_url, f"{prefix}{path}")
-                if url not in self.visited_urls:
-                    self.visited_urls.add(url)
-                    result = await self._scrape_page(url)
-                    if result:
-                        return result
-        return {}
-    
+
+    # Social networks recognised in links: name -> pattern of a company/profile link
+    SOCIAL_SITES = {
+        'linkedin': re.compile(r'linkedin\.com/(?:company|school|showcase|in)/[^/?#\s]+', re.I),
+        'facebook': re.compile(r'facebook\.com/(?!sharer|share|dialog|plugins|tr\b)[^/?#\s]+', re.I),
+        'instagram': re.compile(r'instagram\.com/(?!p/|reel/|explore/)[^/?#\s]+', re.I),
+        'twitter': re.compile(r'(?:twitter|x)\.com/(?!intent|share|home|hashtag)[^/?#\s]+', re.I),
+        'youtube': re.compile(r'youtube\.com/(?:@|c/|channel/|user/)[^/?#\s]+', re.I),
+        'github': re.compile(r'github\.com/[^/?#\s]+', re.I),
+    }
+    EMAIL_RE = re.compile(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}')
+    PHONE_RE = re.compile(r'(?:\+\d{1,3}[\s.-]?)?(?:\(?\d{2,5}\)?[\s.-]?){2,4}\d{3,5}')
+
+    def _extract_contact(self, pages: List[Dict], site_url: str) -> Dict[str, Any]:
+        """Emails, phone numbers and social media links found on the pages read
+        (mailto:/tel: links and social links anywhere; plain-text emails/phones on contact pages)."""
+        emails, phones, social = [], [], {}
+        contact_pages = [p for p in pages if p.get('kind') in ('contact', 'home', 'about')]
+
+        for p in pages:
+            soup = p.get('soup')
+            if not soup:
+                continue
+            for a in soup.find_all('a', href=True):
+                href = a['href'].strip()
+                low = href.lower()
+                if low.startswith('mailto:'):
+                    emails.append(href[7:].split('?')[0].strip())
+                elif low.startswith('tel:'):
+                    phones.append(href[4:].strip())
+                else:
+                    for name, pattern in self.SOCIAL_SITES.items():
+                        m = pattern.search(href)
+                        if m and name not in social:
+                            social[name] = 'https://' + re.sub(r'^(?:https?://)?(?:www\.)?', '', m.group(0))
+
+        for p in contact_pages:
+            text = p.get('text', '')
+            emails.extend(self.EMAIL_RE.findall(text))
+            if p.get('kind') == 'contact':
+                phones.extend(m.strip() for m in self.PHONE_RE.findall(text)
+                              if 10 <= len(re.sub(r'\D', '', m)) <= 13)
+
+        junk_email = re.compile(r'\.(?:png|jpe?g|gif|svg|webp)$|example\.|sentry|wixpress|@\dx\.', re.I)
+        emails = [e.lower().rstrip('.') for e in emails if '@' in e and not junk_email.search(e)]
+        seen_digits, clean_phones = set(), []
+        for ph in phones:
+            digits = re.sub(r'\D', '', ph)
+            if 8 <= len(digits) <= 15 and digits[-10:] not in seen_digits:
+                seen_digits.add(digits[-10:])
+                clean_phones.append(re.sub(r'\s+', ' ', ph))
+
+        contact_page = next((p['url'] for p in pages if p.get('kind') == 'contact'), '')
+        return {
+            "emails": list(dict.fromkeys(emails))[:5],
+            "phones": clean_phones[:5],
+            "social": social,
+            "contact_page": contact_page,
+            "website": site_url,
+        }
+
+    @staticmethod
+    def _clean_menu_label(label: str) -> Optional[str]:
+        """Menu labels are already service names; only tidy them ("Tally AMC Services  →")."""
+        label = re.sub(r'\s+', ' ', label).strip(' →›»>-–|↗')
+        # Button words stuck to the name: "Legacy modernization Learn more", "What we do Back"
+        label = re.sub(r'\s+(?:learn more|read more|know more|explore|back|view|details)$', '', label, flags=re.I).strip()
+        if len(label) < 3 or len(label.split()) > 8 or re.search(r'[.!?]\s', label):
+            return None
+        # Menu group titles, not services: "All Solutions", "By Industry", "What we do"
+        if re.match(r'^(?:all|by)\s', label, re.I) or label.lower() in JUNK_LINK_TEXT:
+            return None
+        return label
+
+    @staticmethod
+    def _dedupe(names: List[str]) -> List[str]:
+        """Remove repeats, ignoring capitals and a trailing 'Services' ('AI Development' = 'AI Development Services')."""
+        seen, result = set(), []
+        for name in names:
+            key = name.lower().strip()
+            key = re.sub(r'\s+in\s+[a-z ]+$', '', key)                          # "... in Pune"
+            key = re.sub(r'\s+(?:services?|solutions?|development)$', '', key)
+            key = re.sub(r'[^a-z0-9]+', ' ', key).strip()
+            if key and key not in seen:
+                seen.add(key)
+                result.append(name)
+        return result
+
+    @staticmethod
+    def _clean_service_name(name: str) -> Optional[str]:
+        """'Agentic AI development: agents that work for you' -> 'Agentic AI development'.
+        Slogans and sentences ('Different priorities. One outcome.') are dropped."""
+        name = re.split(r'\s*[:|–—]\s+|\s+-\s+|,\s+', name.strip())[0].strip(' .')
+        if not name or re.search(r'[.!?]\s', name) or len(name.split()) > 7 or len(name) < 3:
+            return None
+        return name
+
+    @staticmethod
+    def _looks_like_name(text: str) -> bool:
+        """A client name is 1-5 words, each starting with a capital or digit ('Tata Motors',
+        'Bank of America'), not a sentence scrap like 'and they' or 'on four continents'."""
+        words = text.strip().split()
+        if not 1 <= len(words) <= 5:
+            return False
+        small = {'of', 'and', '&', 'the', 'for', 'de', 'la'}
+        labels = {'brands', 'clients', 'customers', 'partners', 'logos', 'testimonials', 'industries',
+                  'services', 'solutions', 'products', 'home', 'menu', 'contact', 'about', 'careers'}
+        not_companies = {'chatbot', 'bot', 'app', 'application', 'website', 'portal', 'dashboard',
+                         'platform', 'system', 'tool', 'solution', 'project', 'mvp', 'prototype',
+                         'agent', 'assistant', 'module', 'engine', 'pipeline', 'model', 'case', 'study'}
+        if words[0].lower() in small or text.strip().lower() in labels \
+                or words[-1].lower().rstrip('s') in not_companies:
+            return False
+        return all(w[0].isupper() or w[0].isdigit() or w.lower() in small for w in words)
+
+    CLIENT_SECTION = re.compile(r'client|customer|partner|brand|logo|trusted', re.I)
+
+    def _logo_clients(self, soup) -> List[str]:
+        """Names of client logos: the image description (alt text) inside a clients/logos section."""
+        names = []
+        for section in soup.find_all(['div', 'section', 'ul'], class_=self.CLIENT_SECTION):
+            for img in section.find_all('img'):
+                label = (img.get('alt') or img.get('title') or '').strip()
+                label = re.sub(r'(?i)\b(logo|image|img|icon|client|brand)s?\b|[_\-]+', ' ', label)
+                label = re.sub(r'\s+', ' ', label).strip()
+                if label:
+                    names.append(label)
+        return names
+
+    @staticmethod
+    def _trusted_by_clients(text: str) -> List[str]:
+        """'Trusted by Tata Motors, Infosys and HDFC Bank' -> the three names."""
+        names = []
+        pattern = r'(?:trusted by|clients include|customers include|clients like|worked with)\s+([^.;:!?]{5,150})'
+        for match in re.findall(pattern, text, re.IGNORECASE):
+            for name in re.split(r',\s*|\s+and\s+|\s*&\s*', match):
+                names.append(name.strip())
+        return names
+
+    @staticmethod
+    def _text_without_quotes(soup) -> str:
+        """Page text without testimonials, reviews, quotes, client logos, scripts and menus."""
+        copy = BeautifulSoup(str(soup), 'html.parser')
+        for tag in copy(['script', 'style', 'noscript', 'nav', 'header', 'footer', 'blockquote']):
+            tag.decompose()
+        for tag in copy.find_all(class_=re.compile(r'testimonial|review|quote|feedback|client|slider|carousel', re.I)):
+            tag.decompose()
+        return re.sub(r'\s+', ' ', copy.get_text(' ')).strip()
+
+    INDIAN_STATES = ('Maharashtra|Karnataka|Telangana|Tamil Nadu|Gujarat|Delhi|Haryana|Uttar Pradesh|'
+                     'West Bengal|Kerala|Rajasthan|Madhya Pradesh|Punjab|Andhra Pradesh|Odisha|Goa|Bihar')
+
+    def _company_city(self, pages: List[Dict]) -> str:
+        """The city in the company's own address: business info for search engines (JSON-LD),
+        else an address like "Sinhgad Road, Pune, Maharashtra 411051"."""
+        ordered = sorted(pages, key=lambda p: {'contact': 0, 'home': 1, 'about': 2}.get(p['kind'], 3))
+        for p in ordered:
+            for script in p['soup'].find_all('script', type='application/ld+json'):
+                m = re.search(r'"addressLocality"\s*:\s*"([^"]{2,40})"', script.string or '')
+                if m:
+                    return m.group(1).split(',')[0].strip()
+        patterns = [
+            r'\b([A-Z][a-z]{2,20})\s*,?\s*(?:' + self.INDIAN_STATES + r')\s*[-,]?\s*\d{3}\s?\d{3}\b',  # Pune, Maharashtra 411051
+            r'\b([A-Z][a-z]{2,20})\s*[-–]\s*\d{3}\s?\d{3}\b',                                          # Pune - 411051
+            r'\b([A-Z][a-z]{2,20}),\s*[A-Z]{2}\s+\d{5}\b',                                               # Austin, TX 78701
+            r'\b([A-Z][a-z]{2,20})\s*,\s*(?:' + self.INDIAN_STATES + r')\b',                                 # Pune, Maharashtra
+            r'\b([A-Z][a-z]{2,20})\s*,\s*India\b',                                                         # Pune, India
+        ]
+        for p in ordered:
+            for pattern in patterns:
+                m = re.search(pattern, p['text'])
+                if m:
+                    return m.group(1)
+        return ''
+
+    def _case_study_clients(self, client_pages: List[Dict]) -> List[str]:
+        """A page like /case-studies/saxo-bank is about one client: its heading usually names it."""
+        names = []
+        for p in client_pages:
+            if len([x for x in urlparse(p['url']).path.split('/') if x]) < 2:
+                continue
+            h1 = p['soup'].find('h1')
+            heading = re.sub(r'\s+', ' ', h1.get_text(' ', strip=True)) if h1 else ''
+            name = self._clean_service_name(heading) or ''
+            if self._looks_like_name(name) and len(name.split()) <= 4:
+                names.append(name)
+                continue
+            # Heading is a headline: use the address instead (/clients/bmw), spelled as on the page ("BMW")
+            slug = [x for x in urlparse(p['url']).path.split('/') if x][-1]
+            words = [w for w in re.split(r'[-_]+', slug) if w]
+            if 1 <= len(words) <= 3:
+                match = re.search(r'(?<![A-Za-z0-9])' + r'[\s-]+'.join(map(re.escape, words)) + r'(?![A-Za-z0-9])',
+                                  p['text'], re.IGNORECASE)
+                if match and self._looks_like_name(match.group(0)):
+                    names.append(match.group(0))
+        return names
+
+    def _service_page_headings(self, service_pages: List[Dict]) -> List[str]:
+        """A page like /services/ai-development is about one service: its main heading is the service name."""
+        names = []
+        for p in service_pages:
+            if len([x for x in urlparse(p['url']).path.split('/') if x]) < 2:
+                continue
+            h1 = p['soup'].find('h1')
+            name = re.sub(r'\s+', ' ', h1.get_text(' ', strip=True)) if h1 else ''
+            name = self._clean_service_name(name) or ''
+            if 3 <= len(name) <= 60 and name.lower() not in self.generic_words \
+                    and name.lower() not in JUNK_LINK_TEXT \
+                    and (len(name.split()) >= 2 or self._is_valid_service(name)):
+                names.append(name)
+        return names
+
     def _is_valid_service(self, text: str) -> bool:
         """Check if text is a valid service name"""
         if not text or len(text) < 3 or len(text) > 80:
@@ -192,15 +472,13 @@ class EnhancedScraperAgent(BaseAgent):
         
         text_lower = text.lower()
         
-        # Skip if it's a country name
-        for country in self.country_names:
-            if country in text_lower:
-                return False
+        # Skip if it's a country name (whole words, so "performance" is not "oman")
+        if find_terms(text_lower, self.country_names):
+            return False
         
-        # Skip if it's a generic word
-        for word in self.generic_words:
-            if text_lower == word or text_lower.endswith(word):
-                return False
+        # Skip if it is only a generic word ("Services"), but keep "Cloud Services"
+        if text_lower in self.generic_words:
+            return False
         
         # Skip if it's navigation/footer text
         for skip in self.skip_keywords:
@@ -215,7 +493,8 @@ class EnhancedScraperAgent(BaseAgent):
             'strategy', 'architecture', 'platform', 'infrastructure'
         ]
         
-        has_indicator = any(ind in text_lower for ind in service_indicators)
+        has_indicator = bool(find_terms(text_lower, [i for i in service_indicators if i != 'ai'])) \
+            or bool(find_terms(text, ['AI']))
         if not has_indicator:
             # Check if it's a common service name
             common_services = [
@@ -252,10 +531,9 @@ class EnhancedScraperAgent(BaseAgent):
         ]
         
         # Check for each keyword
-        for keyword in service_keywords:
-            if keyword.lower() in text.lower():
-                if self._is_valid_service(keyword):
-                    services.append(keyword)
+        for keyword in find_terms(text, service_keywords):
+            if self._is_valid_service(keyword):
+                services.append(keyword)
         
         # Also extract from HTML sections
         for soup in soups:
@@ -315,11 +593,8 @@ class EnhancedScraperAgent(BaseAgent):
             'OpenAI', 'LangChain', 'LLM', 'RAG', 'Gemini', 'ChatGPT'
         ]
         
-        for tech in technologies:
-            if tech.lower() in text.lower():
-                tech_stack.append(tech)
-        
-        return list(set(tech_stack))
+        tech_stack = find_terms(text, technologies)
+        return tech_stack
     
     def _extract_clients_clean(self, text: str, soup) -> List[str]:
         """Extract client names"""
@@ -361,31 +636,118 @@ class EnhancedScraperAgent(BaseAgent):
         return list(set(clients))
     
     def _extract_company_name_clean(self, soup, url: str) -> str:
-        """Extract company name"""
+        """Company name. Sources: the site-name tag, the business info for search engines
+        (JSON-LD), and the page title. Titles are often "Service in City | Name", so the part
+        that matches the website address wins (awrange.com -> "Awrange")."""
+        host = urlparse(url).netloc.lower().removeprefix('www.')
+        domain_label = host.split('.')[0]
+        squash = lambda t: re.sub(r'[^a-z0-9]', '', t.lower())
+
+        sources = []
         if soup:
             og = soup.find('meta', property='og:site_name')
             if og and og.get('content'):
-                name = og['content'].strip()
-                if len(name) > 2 and len(name) < 80:
-                    return name
-            
-            if soup.title and soup.title.string:
-                title = soup.title.string.strip()
-                for sep in ['|', '–', '—', '-']:
-                    if sep in title:
-                        parts = title.split(sep)
-                        for part in parts:
-                            part = part.strip()
-                            if len(part) > 2 and len(part) < 60:
-                                return part
-        
-        domain_match = re.search(r'https?://(?:www\.)?([^/]+)', url)
-        if domain_match:
-            name = domain_match.group(1).split('.')[0]
-            return name.capitalize()
-        
+                sources.append(og['content'])
+            for script in soup.find_all('script', type='application/ld+json'):
+                for match in re.finditer(r'"@type"\s*:\s*"(?:Organization|Corporation|LocalBusiness|ProfessionalService)"'
+                                         r'[^{}]*?"name"\s*:\s*"([^"]{2,120})"', script.string or ''):
+                    sources.append(match.group(1))
+            if soup.title and soup.title.get_text(strip=True):
+                sources.append(soup.title.get_text(strip=True))
+
+        parts = []
+        for source in sources:
+            for part in re.split(r'\s*[|–—:•·]\s*|\s+-\s+', source):
+                part = part.strip()
+                if 2 < len(part) < 60:
+                    parts.append(part)
+
+        # 1st: a part that matches the website address
+        if len(domain_label) >= 3:
+            for part in parts:
+                if domain_label in squash(part) or (len(squash(part)) >= 3 and squash(part) in domain_label):
+                    return part
+        # 2nd: the site-name tag, if it is short and simple
+        if sources and soup and soup.find('meta', property='og:site_name') and parts:
+            return parts[0]
+        # 3rd: the website address itself ("deepai.org" -> "Deepai")
+        if domain_label:
+            return domain_label.capitalize()
         return "Unknown"
-    
+
+    def _company_description(self, home: Dict, about_pages: List[Dict], main_text: str,
+                             company_name: str = '') -> str:
+        """Short company description, in order of preference:
+        1. The description the site gives Google (shown under its name in search results)
+        2. The first real paragraphs of the About page (menus, header and footer skipped)
+        3. The first real paragraphs of the homepage
+        4. The old section-based guess"""
+        soup = home['soup']
+        for tag in (soup.find('meta', attrs={'name': 'description'}),
+                    soup.find('meta', property='og:description'),
+                    soup.find('meta', attrs={'name': 'twitter:description'})):
+            text = re.sub(r'\s+', ' ', (tag.get('content') or '') if tag else '').strip()
+            if len(text) >= 50:
+                return text
+        for page in about_pages[:1] + [home]:
+            text = self._first_paragraphs(page['soup'], company_name)
+            if text:
+                return text
+        return self._extract_about_clean(soup, about_pages[0]['soup'] if about_pages else None, main_text)
+
+    # A paragraph about a person (founder bio), not about the company
+    PERSON_BIO = re.compile(
+        r'\b(?:is|was)\s+an?\s+(?:visionary|seasoned|passionate|experienced|dynamic|serial)\b'
+        r'|\b(?:founder|co-founder|ceo|cto|coo|managing director|chairman|director|our leader)\b'
+        r'|\b(?:he|she|his|her|him)\b', re.I)
+    # A paragraph about the company itself
+    COMPANY_WORDS = re.compile(r'\b(?:we|our|us|company|agency|firm|organi[sz]ation|team|business)\b', re.I)
+
+    @classmethod
+    def _first_paragraphs(cls, soup, company_name: str = '', max_chars: int = 400) -> str:
+        """Real sentences about the company on a page. Skipped: menus, header, footer, forms,
+        pop-ups, founder bios and testimonials/quotes. A paragraph that introduces the
+        company ("AIS Solutions is a ...", "We are a ...") is put first."""
+        skip = ('nav', 'header', 'footer', 'form', 'aside', 'button', 'blockquote')
+        area = r'(?:site-|main-|top-|primary-)?(?:nav|navbar|navigation|menu|footer|header|cookie|popup|modal)\b'
+        quote_area = r'testimonial|review|quote|feedback'
+        name = (company_name or '').strip().lower()
+        intro = re.compile(r'^(?:we\s+are|we\'re|at\s+' + re.escape(name) + r')\b|^' + re.escape(name) + r'\s+(?:is|are|was)\b', re.I) \
+            if name else re.compile(r'^(?:we\s+are|we\'re)\b', re.I)
+
+        candidates = []
+        for p in soup.find_all('p'):
+            parents = p.find_parents(['div', 'section', 'ul'])     # not <body>: its classes describe the whole page
+            classes = [c for parent in parents for c in (parent.get('class') or [])]
+            if p.find_parent(skip) or any(re.match(area, c, re.I) for c in classes) \
+                    or any(re.search(quote_area, c, re.I) for c in classes):
+                continue
+            text = re.sub(r'\s+', ' ', p.get_text(' ', strip=True))
+            if len(text) < 60 or len(text.split()) < 10 or re.search(r'\+?\d[\d\s-]{8,}|@\w', text):
+                continue                                      # too short, or a phone/email line
+            if cls.PERSON_BIO.search(text):
+                continue                                      # about a person
+            if text[:1] in '"“‘\'' or re.search(r'\b(?:I|my|me)\b', text):
+                continue                                      # a testimonial / personal quote
+            if not (cls.COMPANY_WORDS.search(text) or (name and name in text.lower())):
+                continue
+            candidates.append(text)
+
+        candidates = list(dict.fromkeys(candidates))
+        intro_paragraphs = [t for t in candidates if intro.search(t)]
+        ordered = intro_paragraphs + [t for t in candidates if t not in intro_paragraphs]
+        texts = []
+        for text in ordered:
+            texts.append(text)
+            if sum(map(len, texts)) >= max_chars:
+                break
+        result = " ".join(texts)
+        if len(result) > max_chars + 100:
+            cut = result[:max_chars + 100]
+            end = max(cut.rfind('. '), cut.rfind('! '), cut.rfind('? '))
+            result = cut[:end + 1] if end > 60 else cut.rsplit(' ', 1)[0] + '…'   # end at a full sentence
+        return result
+
     def _extract_about_clean(self, home_soup, about_soup, text: str) -> str:
         """Extract about text"""
         soup = about_soup or home_soup
@@ -408,19 +770,29 @@ class EnhancedScraperAgent(BaseAgent):
         
         return "No about information available"
     
-    def _extract_founded_year_clean(self, text: str) -> str:
-        patterns = [
-            r'(?:founded|established|since|Years of)\s+(?:in\s+)?(\d{4})',
-            r'(\d{4})\s*(?:founded|established)',
-            r'est\.\s*(\d{4})'
-        ]
+    # Clear statements of the founding year
+    FOUNDED_STRONG = [
+        r'\b(?:founded|established|incorporated|estd\.?|est\.)\s*(?:in|on|:|-)?\s*(?:[A-Z][a-z]+\s+)?(\d{4})\b',
+        r'\b(?:year\s+of\s+(?:establishment|incorporation)|founding\s+year)\s*[:\-]?\s*(\d{4})\b',
+        r'\b(\d{4})\s*[:\-]?\s*(?:company|we\s+were)?\s*(?:was\s+)?(?:founded|established|incorporated)\b',
+    ]
+    # Weaker hints: only used when the website and Wikidata give nothing clearer.
+    # A bare "since 2010" is NOT used ("part of our business since 2010" is not a founding year).
+    FOUNDED_WEAK = [
+        r'\b(?:in\s+business|operating|serving\s+(?:clients|customers)|been\s+around|trusted)\s+since\s+(\d{4})\b',
+        r'\b(?:started|began)\s+(?:our\s+journey\s+)?in\s+(\d{4})\b',
+    ]
+
+    def _find_year(self, text: str, patterns: List[str]) -> Optional[str]:
         for pattern in patterns:
-            matches = re.findall(pattern, text, re.IGNORECASE)
-            if matches:
-                year = matches[0]
-                if 1900 <= int(year) <= datetime.now().year:
+            for year in re.findall(pattern, text, re.IGNORECASE):
+                if 1800 <= int(year) <= datetime.now().year:
                     return year
-        return "Unknown"
+        return None
+
+    def _extract_founded_year_clean(self, text: str) -> str:
+        """Founding year from clear statements only ("founded in 1993", "Established: 2015")."""
+        return self._find_year(text, self.FOUNDED_STRONG) or "Unknown"
 
     # A company founded within this many years counts as a Startup
     STARTUP_MAX_AGE_YEARS = 10
@@ -436,10 +808,12 @@ class EnhancedScraperAgent(BaseAgent):
         return "Enterprise"
 
     def _extract_company_size(self, text: str, founded_year: str,
-                              wikidata: Optional[Dict] = None, team_count: int = 0) -> Dict[str, Any]:
+                              wikidata: Optional[Dict] = None, team_count: int = 0,
+                              google: Optional[Dict] = None) -> Dict[str, Any]:
         """Classify the company by size. Rules are tried in order; first match wins:
         1. Employee count stated on the website
-        2. Employee count from Wikidata (well-known companies)
+        2. Employee count from Wikidata (well-known companies), else the employee range
+           Google shows (LinkedIn, company-registry sites), e.g. "10–50 employees"
         3. Founded within the last STARTUP_MAX_AGE_YEARS years -> Startup
            (founded year from website/Wikidata, else estimated from
            "(c) 2015-2026" or "12+ years of experience")
@@ -453,6 +827,13 @@ class EnhancedScraperAgent(BaseAgent):
         employees = self._extract_employee_count(text)
         if employees is not None:
             return {"category": self._size_from_employees(employees), "employees": employees, "source": "employee_count"}
+
+        # 2a. Employee range from Google (LinkedIn, company-registry sites): "10–50 employees"
+        google = google or {}
+        if google.get("employees_min") and not wikidata.get("employees"):
+            return {"category": self._size_from_employees(google["employees_min"]),
+                    "employees": google["employees_min"], "employee_range": google.get("employee_range"),
+                    "source": "google"}
 
         # 2. Employee count from Wikidata
         if wikidata.get("employees"):
@@ -629,10 +1010,8 @@ class EnhancedScraperAgent(BaseAgent):
             'Healthcare', 'Finance', 'Retail', 'Manufacturing', 'Education',
             'Government', 'Telecom', 'Media', 'Energy', 'Banking', 'Insurance'
         ]
-        for industry in industry_list:
-            if industry.lower() in text.lower():
-                industries.append(industry)
-        return list(set(industries))
+        industries = find_terms(text, industry_list)
+        return industries
     
     def _get_meta_description(self, soup) -> str:
         meta = soup.find("meta", attrs={"name": "description"})
