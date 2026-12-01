@@ -1,5 +1,6 @@
 // Dashboard tab (the app's first page): charts of all the companies saved on the Competitors tab.
 //   1. Company sizes (donut)   2. Most common services   3. Most used technologies   4. Industries served
+//   5. Technology trends (line): week by week from saved history, or by founding period until there is history
 // Same-meaning names ("SEO", "SEO Services", "Search Engine Optimization") are merged by the
 // backend (AI, decided once per name). Filters: city, size, and a hand-picked list of companies.
 import React, { useEffect, useMemo, useState } from 'react';
@@ -14,7 +15,7 @@ import {
 } from '@mui/icons-material';
 import { SIZE_ORDER, sizeColor } from '../../utils/sizeColors';
 import {
-  Bar, BarChart, CartesianGrid, Cell, LabelList, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis
+  Bar, BarChart, CartesianGrid, Cell, LabelList, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis
 } from 'recharts';
 
 const API_URL = 'http://localhost:8000/api';
@@ -34,6 +35,18 @@ const INK = {
 const TEXT = 'var(--text)';
 const TEXT_2 = 'var(--text-3)';
 const TOP_N = 10;
+
+// Technology trend: 5 lines, fixed colour order (checked for colour-blind safety in both modes)
+const TREND_COLORS = {
+  light: ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac'],
+  dark: ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b'],
+};
+const TREND_TOP = 5;
+const ERAS = [
+  { label: 'Before 2010', test: y => y < 2010 },
+  { label: '2010-2017', test: y => y >= 2010 && y <= 2017 },
+  { label: '2018 and later', test: y => y >= 2018 },
+];
 
 const card = { p: 3, borderRadius: 3, border: '1px solid var(--border)', bgcolor: 'var(--surface)', height: '100%' };
 
@@ -99,6 +112,136 @@ const TopBars = ({ data, color }) => {
         </Bar>
       </BarChart>
     </ResponsiveContainer>
+  );
+};
+
+// Monday of the week a "YYYY-MM-DD" date falls in
+const weekOf = (iso) => {
+  const d = new Date(`${iso}T00:00:00`);
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  return d;
+};
+const shortDate = (d) => d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+
+// Rows for the chart: one per week (real history) or, until there are 2+ weeks, one per founding period
+const trendRows = (companies, techs) => {
+  const weeks = [...new Set(companies.flatMap(c => (c.history || []).map(h => weekOf(h.date).getTime())))].sort();
+  if (weeks.length >= 2) {
+    const rows = weeks.map(start => {
+      const end = start + 7 * 86400000;
+      // each company's latest snapshot up to the end of this week
+      const latest = companies.map(c => [...(c.history || [])].reverse()
+        .find(h => new Date(`${h.date}T00:00:00`).getTime() < end)).filter(Boolean);
+      const row = { label: shortDate(new Date(start)), total: latest.length };
+      techs.forEach(t => {
+        const n = latest.filter(h => h.technologies.includes(t)).length;
+        row[t] = latest.length ? Math.round((n / latest.length) * 100) : 0;
+        row[`${t}__n`] = n;
+      });
+      return row;
+    });
+    return { mode: 'weeks', rows };
+  }
+  const rows = ERAS.map(era => {
+    const group = companies.filter(c => c.founded_year && era.test(c.founded_year));
+    const row = { label: era.label, total: group.length };
+    techs.forEach(t => {
+      const n = group.filter(c => (c.technologies || []).includes(t)).length;
+      row[t] = group.length ? Math.round((n / group.length) * 100) : 0;
+      row[`${t}__n`] = n;
+    });
+    return row;
+  }).filter(r => r.total > 0);
+  return { mode: 'eras', rows };
+};
+
+const TrendTooltip = ({ active, payload, label, mode: viewMode }) => {
+  if (!active || !payload?.length) return null;
+  const row = payload[0].payload;
+  return (
+    <Paper elevation={3} sx={{ p: 1.5, borderRadius: 2, minWidth: 220 }}>
+      <Typography variant="body2" sx={{ fontWeight: 700, color: TEXT }}>
+        {viewMode === 'weeks' ? `Week of ${label}` : `Founded ${label}`}
+      </Typography>
+      <Typography variant="caption" sx={{ color: TEXT_2 }}>{row.total} {row.total === 1 ? 'company' : 'companies'}</Typography>
+      {[...payload].sort((a, b) => b.value - a.value).map(p => (
+        <Box key={p.dataKey} sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 0.5 }}>
+          <Box sx={{ width: 10, height: 10, borderRadius: '50%', bgcolor: p.color, flexShrink: 0 }} />
+          <Typography variant="body2" sx={{ color: TEXT, flex: 1 }}>{p.dataKey}</Typography>
+          <Typography variant="body2" sx={{ color: TEXT, fontWeight: 700 }}>{p.value}%</Typography>
+          <Typography variant="caption" sx={{ color: TEXT_2 }}>({row[`${p.dataKey}__n`]})</Typography>
+        </Box>
+      ))}
+    </Paper>
+  );
+};
+
+// Top technologies over time. Colours follow the technology (its rank across ALL companies),
+// so a filter never repaints a line.
+const TechTrend = ({ companies, allCompanies }) => {
+  const mode = useTheme().palette.mode;
+  const ink = INK[mode];
+  const techs = countBy(companies, 'technologies').slice(0, TREND_TOP).map(t => t.name);
+  const globalRank = countBy(allCompanies, 'technologies').map(t => t.name);
+  const colorOf = {};
+  const used = new Set();
+  techs.forEach(t => { const i = globalRank.indexOf(t); if (i > -1 && i < TREND_TOP) { colorOf[t] = i; used.add(i); } });
+  techs.forEach(t => {
+    if (colorOf[t] === undefined) { const free = [0, 1, 2, 3, 4].find(i => !used.has(i)); colorOf[t] = free; used.add(free); }
+  });
+  const palette = TREND_COLORS[mode];
+
+  if (!techs.length) return <Empty />;
+  const { mode: viewMode, rows } = trendRows(companies, techs);
+  if (rows.length < 2) {
+    return (
+      <Box sx={{ py: 5, textAlign: 'center' }}>
+        <Typography variant="body2" color="text.secondary">
+          Not enough data for a line yet. It needs companies founded in at least 2 different periods
+          ({ERAS.map(e => e.label).join(', ')}), or companies analyzed again in a later week.
+        </Typography>
+      </Box>
+    );
+  }
+  // Legend value: latest week (weeks view) or share of all companies shown (founding-period view)
+  const last = rows[rows.length - 1];
+  const legendValue = (t) => (viewMode === 'weeks'
+    ? last[t]
+    : Math.round((companies.filter(c => (c.technologies || []).includes(t)).length / companies.length) * 100));
+
+  return (
+    <Box>
+      <ResponsiveContainer width="100%" height={300}>
+        <LineChart data={rows} margin={{ top: 10, right: 24, bottom: 0, left: 0 }}>
+          <CartesianGrid vertical={false} stroke={ink.grid} />
+          <XAxis dataKey="label" tick={{ fontSize: 12, fill: ink.text }} axisLine={{ stroke: ink.grid }} tickLine={false} padding={{ left: 24, right: 24 }} />
+          <YAxis domain={[0, 100]} ticks={[0, 25, 50, 75, 100]} tickFormatter={v => `${v}%`} width={44}
+            tick={{ fontSize: 11, fill: ink.text2 }} axisLine={false} tickLine={false} />
+          <Tooltip content={<TrendTooltip mode={viewMode} />} cursor={{ stroke: ink.text2, strokeDasharray: '3 3' }} />
+          {techs.map(t => (
+            <Line key={t} type="linear" dataKey={t} stroke={palette[colorOf[t]]} strokeWidth={2}
+              dot={{ r: 4, strokeWidth: 2, stroke: ink.surface, fill: palette[colorOf[t]] }}
+              activeDot={{ r: 6, strokeWidth: 2, stroke: ink.surface }} isAnimationActive={false} />
+          ))}
+        </LineChart>
+      </ResponsiveContainer>
+      {/* Legend with the latest value as text, so no line is read by colour alone */}
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2, mt: 1.5, justifyContent: 'center' }}>
+        {techs.map(t => (
+          <Box key={t} sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+            <Box sx={{ width: 14, height: 3, borderRadius: 2, bgcolor: palette[colorOf[t]] }} />
+            <Typography variant="body2" sx={{ color: TEXT }}>{t}</Typography>
+            <Typography variant="body2" sx={{ color: TEXT, fontWeight: 700 }}>{legendValue(t)}%</Typography>
+          </Box>
+        ))}
+      </Box>
+      <Typography variant="caption" sx={{ color: TEXT_2, display: 'block', textAlign: 'center', mt: 1 }}>
+        {viewMode === 'weeks'
+          ? `% of competitors using each technology, week by week. Legend shows the latest week (${last.label}).`
+          : '% of companies founded in each period that use each technology (older vs newer companies). '
+            + 'Legend shows the share of all companies shown. This becomes a week-by-week trend once companies are analyzed again in a later week.'}
+      </Typography>
+    </Box>
   );
 };
 
@@ -353,6 +496,11 @@ const MarketDashboard = () => {
         <Grid size={{ xs: 12, md: 6 }}>
           <ChartCard title="Most used technologies" subtitle={`Top ${TOP_N} tools and platforms`}>
             <TopBars data={technologies} color={colors.technologies} />
+          </ChartCard>
+        </Grid>
+        <Grid size={{ xs: 12 }}>
+          <ChartCard title="Technology trends" subtitle={`How the top ${TREND_TOP} technologies are spreading`}>
+            <TechTrend companies={shown} allCompanies={all} />
           </ChartCard>
         </Grid>
       </Grid>

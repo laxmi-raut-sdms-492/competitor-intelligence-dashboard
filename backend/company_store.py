@@ -19,7 +19,7 @@ from typing import Dict, List, Optional
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
-from sqlalchemy import DateTime, Integer, String, Text, UniqueConstraint, create_engine, select
+from sqlalchemy import DateTime, Integer, String, Text, UniqueConstraint, create_engine, delete, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import URL
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
@@ -54,6 +54,17 @@ class NameGroup(Base):
     name_key: Mapped[str] = mapped_column(String(300))       # lower-cased name
     group_name: Mapped[str] = mapped_column(String(100))
     by_ai: Mapped[bool] = mapped_column(default=True)
+
+
+class CompanySnapshot(Base):
+    """Dashboard trend line: the technologies a company used on one day. A row is added
+    each time the company is analysed (one per company per day), so changes can be seen."""
+    __tablename__ = "company_snapshots"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    site_key: Mapped[str] = mapped_column(String(300), index=True)
+    taken_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    technologies: Mapped[List] = mapped_column(JSONB)
 
 
 class SavedComparison(Base):
@@ -137,12 +148,24 @@ def save_companies(companies: List[Dict]) -> int:
                 row.url = c["url"]
                 row.data = c
                 row.updated_at = datetime.now()
+                _snapshot(session, key, _names(c.get("tech_stack")), row.updated_at)
                 saved += 1
             session.commit()
         return saved
     except Exception as e:
         logger.warning(f"Could not save companies to the database: {e}")
         return 0
+
+
+def _snapshot(session: Session, key: str, technologies: List[str], when: datetime) -> None:
+    """Keep one snapshot per company per day: the day's latest analysis replaces an earlier one."""
+    day_start = datetime(when.year, when.month, when.day)
+    snap = session.scalar(select(CompanySnapshot).where(
+        CompanySnapshot.site_key == key, CompanySnapshot.taken_at >= day_start))
+    if snap is None:
+        session.add(CompanySnapshot(site_key=key, taken_at=when, technologies=technologies))
+    else:
+        snap.taken_at, snap.technologies = when, technologies
 
 
 def get_recent(urls: List[str], max_age_days: int = 7) -> Dict[str, Dict]:
@@ -187,6 +210,7 @@ def delete_company(company_id: int) -> bool:
         row = session.get(AnalyzedCompany, company_id)
         if row is None:
             return False
+        session.execute(delete(CompanySnapshot).where(CompanySnapshot.site_key == row.site_key))
         session.delete(row)
         session.commit()
         return True
@@ -228,6 +252,15 @@ _COUNTRIES = {
 }
 
 
+def _year(value) -> Optional[int]:
+    """Founded year as a number, or None when it isn't a real year."""
+    try:
+        year = int(str(value).strip()[:4])
+    except (TypeError, ValueError):
+        return None
+    return year if 1800 <= year <= datetime.now().year else None
+
+
 def _city(headquarters) -> str:
     """City for Indian companies; country (e.g. USA) for companies outside India."""
     if not isinstance(headquarters, str) or not headquarters.strip():
@@ -252,6 +285,20 @@ def dashboard_data() -> Dict:
     engine = _get_engine()
     with Session(engine) as session:
         rows = session.scalars(select(AnalyzedCompany).order_by(AnalyzedCompany.name)).all()
+
+        # Technology history for the trend chart. Companies saved before history was kept
+        # get their first snapshot now, dated when their data was read.
+        snaps: Dict[str, List[CompanySnapshot]] = {}
+        for snap in session.scalars(select(CompanySnapshot).order_by(CompanySnapshot.taken_at)).all():
+            snaps.setdefault(snap.site_key, []).append(snap)
+        for r in rows:
+            if r.site_key not in snaps:
+                snap = CompanySnapshot(site_key=r.site_key, taken_at=r.updated_at or datetime.now(),
+                                       technologies=_names((r.data or {}).get("tech_stack")))
+                session.add(snap)
+                snaps[r.site_key] = [snap]
+        session.commit()
+
         companies = []
         for r in rows:
             d = r.data or {}
@@ -264,6 +311,9 @@ def dashboard_data() -> Dict:
                 "services": _names(d.get("services")),
                 "technologies": _names(d.get("tech_stack")),
                 "industries": _names(d.get("industry")),
+                "founded_year": _year(d.get("founded_year")),
+                "history": [{"date": s.taken_at.date().isoformat(), "technologies": list(s.technologies or [])}
+                            for s in snaps.get(r.site_key, [])],
             })
 
         # Groups already decided
@@ -273,8 +323,12 @@ def dashboard_data() -> Dict:
                 known[g.kind][g.name_key] = g.group_name
 
         # New names -> AI (in batches), else simple cleanup (not saved, so the AI can retry later)
+        def all_names(c, kind):
+            extra = [n for h in c["history"] for n in h["technologies"]] if kind == "technologies" else []
+            return c[kind] + extra
+
         new = {kind: list(dict.fromkeys(
-            n for c in companies for n in c[kind] if ai_grouping.norm(n) not in known[kind]))
+            n for c in companies for n in all_names(c, kind) if ai_grouping.norm(n) not in known[kind]))
             for kind in ai_grouping.KINDS}
         ai_used = False
         if any(new.values()):
@@ -297,17 +351,24 @@ def dashboard_data() -> Dict:
             session.commit()
 
         missing = 0
+
+        def to_groups(kind, names):
+            nonlocal missing
+            groups = []
+            for n in names:
+                group = known[kind].get(ai_grouping.norm(n))
+                if group is None:
+                    group = ai_grouping.simple_group(n)
+                    missing += 1
+                if group not in groups:
+                    groups.append(group)
+            return groups
+
         for c in companies:
             for kind in ai_grouping.KINDS:
-                groups = []
-                for n in c[kind]:
-                    group = known[kind].get(ai_grouping.norm(n))
-                    if group is None:
-                        group = ai_grouping.simple_group(n)
-                        missing += 1
-                    if group not in groups:
-                        groups.append(group)
-                c[kind] = groups
+                c[kind] = to_groups(kind, c[kind])
+            for h in c["history"]:
+                h["technologies"] = to_groups("technologies", h["technologies"])
 
     return {"companies": companies, "grouped_by_ai": missing == 0, "ai_used_now": ai_used}
 
