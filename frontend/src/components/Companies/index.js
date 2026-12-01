@@ -38,6 +38,7 @@ import {
   TableRows as TableIcon,
   FilterAltOff as ClearIcon,
 } from '@mui/icons-material';
+import Pager, { pageSlice } from '../common/Pager';
 import CompanyDiscovery from '../CompanyDiscovery';
 import { useTheme } from '@mui/material/styles';
 import { sizeColor } from '../../utils/sizeColors';
@@ -94,10 +95,10 @@ const ChipSection = ({ icon, title, items, color = '#6366f1' }) => (
       <Chip size="small" label={items.length} sx={{ ml: 'auto', bgcolor: 'var(--surface-2)', fontWeight: 600 }} />
     </Box>
     {items.length ? (
-      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
         {items.map((item, i) => (
-          <Chip key={i} label={item} size="small"
-            sx={{ bgcolor: `${color}12`, color, border: `1px solid ${color}30`, fontWeight: 500 }} />
+          <Chip key={i} label={item}
+            sx={{ height: 30, fontSize: 13.5, fontWeight: 500, color: 'var(--text)', bgcolor: `${color}1c`, border: `1px solid ${color}66` }} />
         ))}
       </Box>
     ) : (
@@ -217,10 +218,10 @@ const CompanyProfile = ({ companyId, onBack, onReanalyze, reanalyzing }) => {
             <Box sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
               <EmailIcon sx={{ color: '#6366f1', mt: 0.25 }} fontSize="small" />
               <Box sx={{ minWidth: 0 }}>
-                <Typography variant="caption" color="text.secondary">Email</Typography>
+                <Typography variant="body2" sx={{ fontWeight: 600, color: 'var(--text-2)', mb: 0.25 }}>Email</Typography>
                 {(contact.emails || []).length ? contact.emails.map(e => (
-                  <Typography key={e} variant="body2" sx={{ wordBreak: 'break-all' }}>
-                    <Link href={`mailto:${e}`}>{e}</Link>
+                  <Typography key={e} sx={{ fontSize: 15, fontWeight: 500, wordBreak: 'break-all' }}>
+                    <Link href={`mailto:${e}`} underline="hover">{e}</Link>
                   </Typography>
                 )) : <Typography variant="body2" color="text.secondary">Not found</Typography>}
               </Box>
@@ -230,21 +231,21 @@ const CompanyProfile = ({ companyId, onBack, onReanalyze, reanalyzing }) => {
             <Box sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
               <PhoneIcon sx={{ color: '#6366f1', mt: 0.25 }} fontSize="small" />
               <Box>
-                <Typography variant="caption" color="text.secondary">Phone</Typography>
+                <Typography variant="body2" sx={{ fontWeight: 600, color: 'var(--text-2)', mb: 0.25 }}>Phone</Typography>
                 {(contact.phones || []).length ? contact.phones.map(p => (
-                  <Typography key={p} variant="body2"><Link href={`tel:${p.replace(/[^\d+]/g, '')}`}>{p}</Link></Typography>
+                  <Typography key={p} sx={{ fontSize: 15, fontWeight: 500 }}><Link href={`tel:${p.replace(/[^\d+]/g, '')}`} underline="hover">{p}</Link></Typography>
                 )) : <Typography variant="body2" color="text.secondary">Not found</Typography>}
               </Box>
             </Box>
           </Grid>
           <Grid size={{ xs: 12, md: 4 }}>
-            <Typography variant="caption" color="text.secondary">Social media</Typography>
+            <Typography variant="body2" sx={{ fontWeight: 600, color: 'var(--text-2)', mb: 0.25 }}>Social media</Typography>
             {social.length ? (
               <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', mt: 0.5 }}>
                 {social.map(([name, url]) => (
                   <Tooltip key={name} title={SOCIAL[name]?.label || name}>
-                    <IconButton size="small" component="a" href={url} target="_blank" rel="noopener"
-                      sx={{ bgcolor: 'var(--accent-soft)', color: '#6366f1', '&:hover': { bgcolor: 'var(--accent-soft)' } }}>
+                    <IconButton component="a" href={url} target="_blank" rel="noopener"
+                      sx={{ bgcolor: 'var(--accent-soft)', color: '#4f46e5', '&:hover': { bgcolor: '#6366f1', color: '#fff' } }}>
                       {SOCIAL[name]?.icon || <LanguageIcon />}
                     </IconButton>
                   </Tooltip>
@@ -281,7 +282,7 @@ const SORTS = {
 // Table columns: clicking a header sorts by it
 const COLUMNS = [
   { key: 'name', label: 'Company', fn: SORTS.name.fn },
-  { key: 'city', label: 'City', fn: (a, b) => (a.city || '~').localeCompare(b.city || '~') },
+  { key: 'city', label: 'Location', fn: (a, b) => (a.city || '~').localeCompare(b.city || '~') },
   { key: 'size', label: 'Size', fn: (a, b) => (SIZE_RANK[a.size] || 9) - (SIZE_RANK[b.size] || 9) },
   { key: 'founded', label: 'Founded', fn: SORTS.oldest_company.fn },
   { key: 'services', label: 'Services', fn: (a, b) => a.services_count - b.services_count },
@@ -333,17 +334,24 @@ const CompanyCards = ({ companies, onOpen, onDelete }) => (
   </Grid>
 );
 
-const CompanyTable = ({ companies, onOpen, onDelete }) => {
+const TABLE_PAGE_SIZES = [10, 25, 50];
+const CARD_PAGE_SIZES = [12, 24, 48];
+
+const CompanyTable = ({ companies, onOpen, onDelete, page, setPage }) => {
   const [sortBy, setSortBy] = useState('name');
   const [dir, setDir] = useState('asc');
+  const [perPage, setPerPage] = useState(TABLE_PAGE_SIZES[0]);
   const col = COLUMNS.find(c => c.key === sortBy);
-  const rows = [...companies].sort((a, b) => (dir === 'asc' ? 1 : -1) * col.fn(a, b));
+  const sorted = [...companies].sort((a, b) => (dir === 'asc' ? 1 : -1) * col.fn(a, b));
+  const { items: rows, page: current } = pageSlice(sorted, page, perPage);
   const clickHeader = (key) => {
     if (key === sortBy) setDir(dir === 'asc' ? 'desc' : 'asc');
     else { setSortBy(key); setDir('asc'); }
+    setPage(1);
   };
 
   return (
+    <>
     <TableContainer component={Paper} elevation={0} sx={{ ...card, p: 0, overflowX: 'auto' }}>
       <Table size="small">
         <TableHead>
@@ -378,6 +386,21 @@ const CompanyTable = ({ companies, onOpen, onDelete }) => {
         </TableBody>
       </Table>
     </TableContainer>
+    <Pager total={sorted.length} page={current} perPage={perPage} options={TABLE_PAGE_SIZES}
+      onPage={setPage} onPerPage={(n) => { setPerPage(n); setPage(1); }} />
+    </>
+  );
+};
+
+const PagedCards = ({ companies, onOpen, onDelete, page, setPage }) => {
+  const [perPage, setPerPage] = useState(CARD_PAGE_SIZES[0]);
+  const { items, page: current } = pageSlice(companies, page, perPage);
+  return (
+    <>
+      <CompanyCards companies={items} onOpen={onOpen} onDelete={onDelete} />
+      <Pager total={companies.length} page={current} perPage={perPage} options={CARD_PAGE_SIZES}
+        onPage={setPage} onPerPage={(n) => { setPerPage(n); setPage(1); }} />
+    </>
   );
 };
 
@@ -398,6 +421,7 @@ const CompanyBrowser = ({ companies, onOpen, onDelete }) => {
   const [size, setSize] = useState('');
   const [industry, setIndustry] = useState('');
   const [sort, setSort] = useState('newest');
+  const [page, setPage] = useState(1);
   const [view, setView] = useState(() => {
     try { return localStorage.getItem('companiesView') || 'cards'; } catch { return 'cards'; }
   });
@@ -421,6 +445,8 @@ const CompanyBrowser = ({ companies, onOpen, onDelete }) => {
       .sort(SORTS[sort].fn);
   }, [companies, query, city, size, industry, sort]);
 
+  useEffect(() => { setPage(1); }, [query, city, size, industry, sort, view]);
+
   const filtered = query || city || size || industry;
 
   return (
@@ -432,7 +458,7 @@ const CompanyBrowser = ({ companies, onOpen, onDelete }) => {
             sx={{ flex: 1, minWidth: 220 }}
             slotProps={{ input: { startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> } }}
           />
-          <FilterSelect label="City" value={city} onChange={setCity} options={cities} />
+          <FilterSelect label="Location" value={city} onChange={setCity} options={cities} />
           <FilterSelect label="Size" value={size} onChange={setSize} options={sizes} />
           <FilterSelect label="Industry" value={industry} onChange={setIndustry} options={industries} minWidth={170} />
           {view === 'cards' && (
@@ -467,9 +493,9 @@ const CompanyBrowser = ({ companies, onOpen, onDelete }) => {
           <Typography variant="body2" color="text.secondary">No companies match these filters.</Typography>
         </Paper>
       ) : view === 'table' ? (
-        <CompanyTable companies={shown} onOpen={onOpen} onDelete={onDelete} />
+        <CompanyTable companies={shown} onOpen={onOpen} onDelete={onDelete} page={page} setPage={setPage} />
       ) : (
-        <CompanyCards companies={shown} onOpen={onOpen} onDelete={onDelete} />
+        <PagedCards companies={shown} onOpen={onOpen} onDelete={onDelete} page={page} setPage={setPage} />
       )}
     </Box>
   );

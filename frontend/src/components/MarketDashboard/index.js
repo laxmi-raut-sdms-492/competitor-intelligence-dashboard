@@ -204,6 +204,18 @@ const MarketDashboard = () => {
     (!picked.length || picked.some(p => p.id === c.id))
   ), [all, cities, sizes, picked]);
 
+  // Companies picked by hand that the City / Size filters leave out, with the reason
+  const hiddenPicks = useMemo(() => picked.filter(p => !shown.some(c => c.id === p.id)).map(p => {
+    const reasons = [];
+    if (cities.length && !cities.includes(p.city)) {
+      reasons.push(p.city ? `is in ${p.city}, not ${cities.join(' / ')}` : 'has no location saved');
+    }
+    if (sizes.length && !sizes.includes(p.size)) {
+      reasons.push(p.size && p.size !== 'Unknown' ? `is ${p.size} size, not ${sizes.join(' / ')}` : 'has no company size saved');
+    }
+    return { name: p.name, reasons };
+  }).filter(p => p.reasons.length), [picked, shown, cities, sizes]);
+
   const services = useMemo(() => countBy(shown, 'services'), [shown]);
   const technologies = useMemo(() => countBy(shown, 'technologies'), [shown]);
   const industries = useMemo(() => countBy(shown, 'industries'), [shown]);
@@ -257,7 +269,7 @@ const MarketDashboard = () => {
       {/* Stat tiles (follow the filters) */}
       <Grid container spacing={2} sx={{ mb: 3 }}>
         <Grid size={{ xs: 6, md: 3 }}><StatTile icon={<BusinessIcon />} label="Competitors" value={shown.length} color="#6366f1" /></Grid>
-        <Grid size={{ xs: 6, md: 3 }}><StatTile icon={<LocationIcon />} label="Cities" value={shownCities} color={mode === 'dark' ? '#0d9488' : '#14b8a6'} /></Grid>
+        <Grid size={{ xs: 6, md: 3 }}><StatTile icon={<LocationIcon />} label="Locations" value={shownCities} color={mode === 'dark' ? '#0d9488' : '#14b8a6'} /></Grid>
         <Grid size={{ xs: 6, md: 3 }}><StatTile icon={<ServiceIcon />} label="Different services" value={services.length} color={mode === 'dark' ? '#d97706' : '#f59e0b'} /></Grid>
         <Grid size={{ xs: 6, md: 3 }}><StatTile icon={<CodeIcon />} label="Technologies" value={technologies.length} color="#e11d48" /></Grid>
       </Grid>
@@ -265,7 +277,7 @@ const MarketDashboard = () => {
       {/* Filters: one row above the charts */}
       <Paper elevation={0} sx={{ ...card, height: 'auto', p: 2, mb: 3 }}>
         <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
-          <MultiSelect label="City" options={cityOptions} value={cities} onChange={setCities} />
+          <MultiSelect label="Location" options={cityOptions} value={cities} onChange={setCities} />
           <MultiSelect label="Company size" options={sizeOptions} value={sizes} onChange={setSizes} />
           <Autocomplete
             multiple size="small" disableCloseOnSelect
@@ -292,6 +304,29 @@ const MarketDashboard = () => {
           )}
         </Box>
       </Paper>
+
+      {/* Picked companies hidden by the City / Size filters: say why and how to fix it */}
+      {hiddenPicks.length > 0 && (
+        <Alert
+          severity="warning" sx={{ mb: 3, borderRadius: 3 }}
+          action={(
+            <Button color="inherit" size="small" onClick={() => { setCities([]); setSizes([]); }} sx={{ textTransform: 'none', fontWeight: 600 }}>
+              Clear location & size
+            </Button>
+          )}
+        >
+          {hiddenPicks.map(({ name, reasons }) => (
+            <div key={name}><b>{name}</b> {reasons.join(' and ')}, so it is not in the charts.</div>
+          ))}
+          <div>Choose the right location or company size, or clear those filters.</div>
+        </Alert>
+      )}
+
+      {shown.length === 0 && hiddenPicks.length === 0 && (
+        <Alert severity="info" sx={{ mb: 3, borderRadius: 3 }}>
+          No analyzed company matches these filters. Choose a different location or company size, or analyze companies there on the Competitors tab.
+        </Alert>
+      )}
 
       {shown.length > 0 && shown.length < 3 && (
         <Alert severity="info" sx={{ mb: 3, borderRadius: 3 }}>

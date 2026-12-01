@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Box, Paper, Typography, TextField, Button, Chip,
-  Grid, Card, CardContent, LinearProgress,
+  Grid, Card, CardContent,
   Alert, CircularProgress, Divider, Avatar, Container,
   Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
   Badge, Fade, Grow, Zoom, Slide,
@@ -32,10 +32,35 @@ import {
   Lightbulb as LightbulbIcon,
   ExpandMore as ExpandMoreIcon,
   ExpandLess as ExpandLessIcon,
-  PlayArrow as PlayArrowIcon
+  PlayArrow as PlayArrowIcon,
+  Refresh as RefreshIcon,
+  History as HistoryIcon,
+  RadioButtonUnchecked as PendingIcon
 } from '@mui/icons-material';
-import axios from 'axios';
 import { downloadComparisonPdf, copySummaryToClipboard } from '../../utils/comparisonReport';
+
+// Progress steps shown while a comparison runs (the server reports each one as it starts)
+const STEPS = [
+  { key: 'reading', label: 'Reading websites' },
+  { key: 'comparing', label: 'Comparing services & technologies' },
+  { key: 'strategy', label: 'Writing your strategy' },
+];
+
+const timeAgo = (iso) => {
+  const mins = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins} min ago`;
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return `${hours} hour${hours === 1 ? '' : 's'} ago`;
+  const days = Math.round(hours / 24);
+  return `${days} day${days === 1 ? '' : 's'} ago`;
+};
+
+// Easy-to-read item tag: dark text, the colour only in the tint and border
+const tagSx = (color) => ({
+  height: 30, fontSize: 13.5, fontWeight: 500, color: 'var(--text)',
+  bgcolor: alpha(color, 0.12), border: '1px solid', borderColor: alpha(color, 0.45),
+});
 
 // Half-circle dial: how closely a competitor overlaps with you (0-100)
 const OverlapGauge = ({ name, score, level, summary, color }) => {
@@ -77,6 +102,15 @@ const Comparison = () => {
   const [expandedServices, setExpandedServices] = useState({});
   const [openStrategy, setOpenStrategy] = useState({});   // which strategy titles are clicked open
   const [toast, setToast] = useState(null);
+  const [step, setStep] = useState(null);          // {key, text}: the step running now
+  const [seconds, setSeconds] = useState(0);       // time since Run Analysis was clicked
+
+  useEffect(() => {
+    if (!loading) return undefined;
+    setSeconds(0);
+    const timer = setInterval(() => setSeconds(s => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, [loading]);
 
   const handleDownload = () => {
     try {
@@ -94,7 +128,8 @@ const Comparison = () => {
       : { severity: 'error', message: 'Could not copy the summary' });
   };
 
-  const handleCompare = async () => {
+  // force = ignore a saved result and run the AI again
+  const handleCompare = async (force = false) => {
     if (!targetUrl.trim()) {
       setError('Please enter your company URL');
       return;
@@ -107,21 +142,41 @@ const Comparison = () => {
 
     setLoading(true);
     setError(null);
+    setStep(null);
 
     try {
       const urlList = competitorUrls.split('\n').filter(u => u.trim());
-      const response = await axios.post('http://localhost:8000/api/compare', {
-        target_url: targetUrl.trim(),
-        competitor_urls: urlList
+      // The server sends one JSON line per step, then {"done": result}
+      const response = await fetch('http://localhost:8000/api/compare/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target_url: targetUrl.trim(), competitor_urls: urlList, force }),
       });
+      if (!response.ok || !response.body) throw new Error(`Server error (${response.status})`);
 
-      if (response.data.error) {
-        setError(response.data.error);
-      } else {
-        setResult(response.data);
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let data = null;
+      while (!data) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop();
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const event = JSON.parse(line);
+          if (event.done) data = event.done;
+          else if (event.step) setStep({ key: event.step, text: event.text });
+        }
       }
+
+      if (!data) setError('The comparison stopped before it finished. Please try again.');
+      else if (data.error) setError(data.detail ? `${data.error}: ${data.detail}` : data.error);
+      else setResult(data);
     } catch (err) {
-      setError(err.response?.data?.detail || 'Failed to compare companies');
+      setError(err.message || 'Failed to compare companies');
     }
 
     setLoading(false);
@@ -183,42 +238,37 @@ const Comparison = () => {
           </Box>
         </Box>
         <Typography variant="h5" sx={{ mt: 4, fontWeight: 700, color: 'var(--text)' }}>
-          Analyzing Competitive Landscape
+          Comparing your company with competitors
         </Typography>
-        <Typography variant="body1" color="text.secondary" sx={{ mt: 1, maxWidth: 400 }}>
-          Scanning technologies, services, and market positioning of your competitors
+        <Typography variant="body1" color="text.secondary" sx={{ mt: 1 }}>
+          {seconds}s · usually 15-40 seconds, up to 2 minutes when websites need reading
         </Typography>
-        <LinearProgress 
-          sx={{ 
-            mt: 4, 
-            maxWidth: 400, 
-            mx: 'auto',
-            width: '100%',
-            height: 8,
-            borderRadius: 4,
-            bgcolor: 'var(--border)',
-            '& .MuiLinearProgress-bar': {
-              borderRadius: 4,
-              background: 'linear-gradient(90deg, #6366f1, #8b5cf6)'
-            }
-          }} 
-        />
-        <Box sx={{ display: 'flex', gap: 2, mt: 3, flexWrap: 'wrap', justifyContent: 'center' }}>
-          {['Scanning websites', 'Extracting services', 'Analyzing technologies', 'Generating insights'].map((step, i) => (
-            <Chip 
-              key={i}
-              label={step}
-              icon={<CircularProgress size={14} sx={{ color: '#6366f1' }} />}
-              sx={{ 
-                bgcolor: alpha('#6366f1', 0.08),
-                color: '#6366f1',
-                fontWeight: 500,
-                border: '1px solid',
-                borderColor: alpha('#6366f1', 0.2)
-              }}
-            />
-          ))}
-        </Box>
+        <Paper elevation={0} sx={{ mt: 3, p: 2.5, width: '100%', maxWidth: 440, borderRadius: 3, border: '1px solid var(--border)', bgcolor: 'var(--surface)', textAlign: 'left' }}>
+          {STEPS.map((st, i) => {
+            const current = STEPS.findIndex(x => x.key === step?.key);
+            const state = step?.key === 'saved' ? 'done' : i < current ? 'done' : i === current ? 'active' : 'waiting';
+            return (
+              <Box key={st.key} sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.5, py: 1 }}>
+                <Box sx={{ width: 22, display: 'flex', justifyContent: 'center', pt: 0.25 }}>
+                  {state === 'done' && <CheckCircleIcon sx={{ fontSize: 22, color: '#16a34a' }} />}
+                  {state === 'active' && <CircularProgress size={18} sx={{ color: '#6366f1' }} />}
+                  {state === 'waiting' && <PendingIcon sx={{ fontSize: 22, color: 'var(--text-3)' }} />}
+                </Box>
+                <Box>
+                  <Typography sx={{ fontSize: 15, fontWeight: state === 'waiting' ? 500 : 700, color: state === 'waiting' ? 'var(--text-3)' : 'var(--text)' }}>
+                    {st.label}
+                  </Typography>
+                  {state === 'active' && step?.text && (
+                    <Typography variant="body2" sx={{ color: 'var(--text-2)' }}>{step.text}…</Typography>
+                  )}
+                  {state === 'done' && st.key === 'reading' && step?.key !== 'saved' && (
+                    <Typography variant="body2" sx={{ color: 'var(--text-3)' }}>Done</Typography>
+                  )}
+                </Box>
+              </Box>
+            );
+          })}
+        </Paper>
       </Box>
     );
   }
@@ -364,7 +414,7 @@ const Comparison = () => {
             <Button
               fullWidth
               variant="contained"
-              onClick={handleCompare}
+              onClick={() => handleCompare(false)}
               disabled={loading}
               sx={{
                 height: 48,
@@ -409,6 +459,19 @@ const Comparison = () => {
       {/* Results Section */}
       {result && (
         <Box>
+          {result.from_saved && (
+            <Alert
+              severity="info" icon={<HistoryIcon />} sx={{ mb: 3, borderRadius: 3 }}
+              action={(
+                <Button color="inherit" size="small" startIcon={<RefreshIcon />} onClick={() => handleCompare(true)}
+                  sx={{ textTransform: 'none', fontWeight: 600 }}>
+                  Run fresh analysis
+                </Button>
+              )}
+            >
+              Showing the saved result from {timeAgo(result.saved_at)}. None of these companies has been analyzed again since.
+            </Alert>
+          )}
           {/* You vs them: your company on the left, the competitors on the right */}
           <Paper
             elevation={0}
@@ -602,21 +665,14 @@ const Comparison = () => {
                           </Box>
                         </TableCell>
                         <TableCell>
-                          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
+                          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
                             {displayItems.map((item, i) => (
                               <Chip 
                                 key={i} 
                                 label={row.category === 'missing' && offeredBy[item]?.length
                                   ? `${item} (${offeredBy[item].join(', ')})`   /* which competitors offer it */
                                   : item} 
-                                size="small" 
-                                sx={{ 
-                                  bgcolor: alpha(row.color, 0.08), 
-                                  color: row.color,
-                                  fontWeight: 500,
-                                  border: '1px solid',
-                                  borderColor: alpha(row.color, 0.15)
-                                }} 
+                                sx={tagSx(row.color)}
                               />
                             ))}
                             {hasMore && (
@@ -628,7 +684,7 @@ const Comparison = () => {
                                   px: 1,
                                   color: '#6366f1',
                                   fontWeight: 600,
-                                  fontSize: '0.75rem',
+                                  fontSize: '0.85rem',
                                   textTransform: 'none'
                                 }}
                               >
@@ -694,18 +750,17 @@ const Comparison = () => {
                           </Typography>
                         </TableCell>
                         <TableCell>
-                          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
+                          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
                             {shown.map((s, i) => {
                               const color = s.you_have ? '#16a34a' : '#ef4444';
                               return (
                                 <Chip
                                   key={i}
-                                  size="small"
                                   icon={s.you_have
-                                    ? <CheckCircleIcon sx={{ fontSize: 14, color: `${color} !important` }} />
-                                    : <CancelIcon sx={{ fontSize: 14, color: `${color} !important` }} />}
+                                    ? <CheckCircleIcon sx={{ fontSize: 16, color: `${color} !important` }} />
+                                    : <CancelIcon sx={{ fontSize: 16, color: `${color} !important` }} />}
                                   label={s.name}
-                                  sx={{ bgcolor: alpha(color, 0.08), color, fontWeight: 500, border: '1px solid', borderColor: alpha(color, 0.2) }}
+                                  sx={tagSx(color)}
                                 />
                               );
                             })}
@@ -713,7 +768,7 @@ const Comparison = () => {
                               <Button
                                 size="small"
                                 onClick={() => toggleServiceExpand(key)}
-                                sx={{ minWidth: 'auto', px: 1, color: '#6366f1', fontWeight: 600, fontSize: '0.75rem', textTransform: 'none' }}
+                                sx={{ minWidth: 'auto', px: 1, color: '#6366f1', fontWeight: 600, fontSize: '0.85rem', textTransform: 'none' }}
                               >
                                 {isExpanded
                                   ? <><ExpandLessIcon sx={{ fontSize: 16 }} /> Show less</>
@@ -799,19 +854,17 @@ const Comparison = () => {
                       sx={{ ml: 'auto', bgcolor: '#6366f1', color: 'white', fontWeight: 700 }}
                     />
                   </Box>
-                  <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
+                  <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
                     {(result.comparison?.technology_comparison?.common_technologies || []).slice(0, 10).map((t, i) => (
                       <Chip 
                         key={i} 
                         label={t} 
-                        size="small" 
-                        sx={{ 
-                          bgcolor: 'var(--surface)',
-                          border: '1px solid rgba(99,102,241,0.3)',
-                          fontWeight: 500
-                        }} 
+                        sx={tagSx('#6366f1')}
                       />
                     ))}
+                    {(result.comparison?.technology_comparison?.common_technologies || []).length === 0 && (
+                      <Typography variant="body2" sx={{ fontStyle: 'italic', color: 'var(--text-3)' }}>No shared technologies found</Typography>
+                    )}
                   </Box>
                   <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 2 }}>
                     Technologies shared with competitors
@@ -839,20 +892,17 @@ const Comparison = () => {
                       sx={{ ml: 'auto', bgcolor: '#ef4444', color: 'white', fontWeight: 700 }}
                     />
                   </Box>
-                  <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
+                  <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
                     {(result.comparison?.technology_comparison?.missing_from_target || []).slice(0, 10).map((t, i) => (
                       <Chip 
                         key={i} 
                         label={t} 
-                        size="small" 
-                        variant="outlined"
-                        sx={{ 
-                          borderColor: 'rgba(239,68,68,0.4)',
-                          color: '#dc2626',
-                          fontWeight: 500
-                        }} 
+                        sx={tagSx('#ef4444')}
                       />
                     ))}
+                    {(result.comparison?.technology_comparison?.missing_from_target || []).length === 0 && (
+                      <Typography variant="body2" sx={{ fontStyle: 'italic', color: 'var(--text-3)' }}>None found: you already use everything they use</Typography>
+                    )}
                   </Box>
                   <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 2 }}>
                     Technologies to consider adopting
@@ -880,20 +930,17 @@ const Comparison = () => {
                       sx={{ ml: 'auto', bgcolor: '#16a34a', color: 'white', fontWeight: 700 }}
                     />
                   </Box>
-                  <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
+                  <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
                     {(result.comparison?.technology_comparison?.unique_to_target || []).slice(0, 10).map((t, i) => (
                       <Chip 
                         key={i} 
                         label={t} 
-                        size="small" 
-                        sx={{ 
-                          bgcolor: 'rgba(34,197,94,0.14)',
-                          color: '#16a34a',
-                          fontWeight: 500,
-                          border: '1px solid rgba(34,197,94,0.35)'
-                        }} 
+                        sx={tagSx('#16a34a')}
                       />
                     ))}
+                    {(result.comparison?.technology_comparison?.unique_to_target || []).length === 0 && (
+                      <Typography variant="body2" sx={{ fontStyle: 'italic', color: 'var(--text-3)' }}>None found</Typography>
+                    )}
                   </Box>
                   <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 2 }}>
                     Technologies exclusive to your stack
@@ -1000,9 +1047,9 @@ const Comparison = () => {
                                   <Box sx={{ px: 1.5, pb: 1.5 }}>
                                     <Typography variant="body2" sx={{ color: 'var(--text-2)', lineHeight: 1.6 }}>{rec.why}</Typography>
                                     {count > 0 && (
-                                      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mt: 1 }}>
+                                      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, mt: 1 }}>
                                         {rec.items.map((item, j) => (
-                                          <Chip key={j} label={item} size="small" variant="outlined" sx={{ color: col.color, borderColor: alpha(col.color, 0.4) }} />
+                                          <Chip key={j} label={item} sx={tagSx(col.color)} />
                                         ))}
                                       </Box>
                                     )}

@@ -21,6 +21,7 @@ class ComparisonAgent(BaseAgent):
         
         target = input_data.get("target", {})
         competitors = input_data.get("competitors", [])
+        on_step = input_data.get("on_step")          # optional: async fn(step, text) for the progress view
         
         # Ensure we have data
         if not target:
@@ -35,6 +36,8 @@ class ComparisonAgent(BaseAgent):
 
         # AI comparison (matches services/technologies by meaning).
         # Replaces the exact-name lists when available; otherwise the lists above are used.
+        if on_step:
+            await on_step("comparing", "Matching services and technologies")
         ai = await asyncio.to_thread(ai_compare.compare, target, competitors)
         comparison["ai"] = bool(ai)
         if ai:
@@ -51,6 +54,8 @@ class ComparisonAgent(BaseAgent):
 
         # AI strategy: overlap check + Fill / Defend / Ignore with next steps.
         # No fixed fallback: when AI isn't available the page says so.
+        if on_step:
+            await on_step("strategy", "Writing your strategy")
         comparison["strategy"] = await asyncio.to_thread(ai_strategy.build, target, competitors, comparison)
         
         return {

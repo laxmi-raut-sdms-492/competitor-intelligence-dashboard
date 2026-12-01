@@ -1,9 +1,12 @@
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import List, Optional, Dict
 from datetime import datetime
 import sys
+import asyncio
+import json
 import os
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -237,71 +240,121 @@ def delete_report(report_id: str):
 from agents.comparison_agent import ComparisonAgent
 import traceback
 
-@app.post("/api/compare")
-async def compare_companies(request: dict):
-    """Compare target company with competitors"""
+async def _no_step(step: str, text: str) -> None:
+    pass
+
+
+async def _compare(request: dict, on_step=_no_step) -> Dict:
+    """Compare your company with competitors. on_step(step, text) reports progress:
+    "reading" -> "comparing" -> "strategy". A saved result for the same companies is
+    returned straight away (unless request["force"]); see company_store.get_saved_comparison."""
+    target_url = request.get("target_url", "").strip()
+    competitor_urls = [u.strip() for u in request.get("competitor_urls", []) if u and u.strip()]
+
+    if not target_url:
+        return {"error": "Target URL is required"}
+    if not competitor_urls:
+        return {"error": "At least one competitor URL is required"}
+
+    key = company_store.comparison_key(target_url, competitor_urls)
+    if not request.get("force"):
+        saved = company_store.get_saved_comparison(key)
+        if saved:
+            await on_step("saved", "Found a saved result for these companies")
+            return {**saved, "from_saved": True}
+
+    # Websites analysed in the last 7 days come from the database; all others
+    # (your company and the competitors) are read together, at the same time.
+    all_urls = [target_url] + competitor_urls
+    recent = company_store.get_recent(all_urls)
+    to_read = [u for u in all_urls if company_store.site_key(u) not in recent]
+    fresh = {}
+    if to_read:
+        await on_step("reading", f"Reading {len(to_read)} website{'s' if len(to_read) != 1 else ''}")
+        workflow = [
+            {"name": "scrape", "agent": "EnhancedScraperAgent", "input": {"urls": to_read}},
+            {"name": "clean", "agent": "CleanerAgent", "depends_on": "EnhancedScraperAgent"}
+        ]
+        results = await orchestrator.execute(workflow)
+        for c in results.get('CleanerAgent', {}).get('cleaned_data', []) or []:
+            fresh[c.get("url")] = c
+    else:
+        await on_step("reading", "All companies were analysed recently: using saved data")
+
+    def data_for(url):
+        return fresh.get(url) or recent.get(company_store.site_key(url))
+
+    target_company = data_for(target_url)
+    if not target_company:
+        return {"error": f"Failed to scrape target: {target_url}"}
+
+    competitor_data = [d for d in (data_for(u) for u in competitor_urls) if d]
+    if not competitor_data:
+        return {"error": "Failed to scrape competitors"}
+
     try:
-        target_url = request.get("target_url", "").strip()
-        competitor_urls = [u.strip() for u in request.get("competitor_urls", []) if u and u.strip()]
-
-        if not target_url:
-            return {"error": "Target URL is required"}
-
-        if not competitor_urls:
-            return {"error": "At least one competitor URL is required"}
-
-        # Websites analysed in the last 7 days come from the database; all others
-        # (your company and the competitors) are read together, at the same time.
-        all_urls = [target_url] + competitor_urls
-        recent = company_store.get_recent(all_urls)
-        to_read = [u for u in all_urls if company_store.site_key(u) not in recent]
-        fresh = {}
-        if to_read:
-            workflow = [
-                {"name": "scrape", "agent": "EnhancedScraperAgent", "input": {"urls": to_read}},
-                {"name": "clean", "agent": "CleanerAgent", "depends_on": "EnhancedScraperAgent"}
-            ]
-            results = await orchestrator.execute(workflow)
-            for c in results.get('CleanerAgent', {}).get('cleaned_data', []) or []:
-                fresh[c.get("url")] = c
-
-        def data_for(url):
-            return fresh.get(url) or recent.get(company_store.site_key(url))
-
-        target_company = data_for(target_url)
-        if not target_company:
-            return {"error": f"Failed to scrape target: {target_url}"}
-
-        competitor_data = [d for d in (data_for(u) for u in competitor_urls) if d]
-        if not competitor_data:
-            return {"error": "Failed to scrape competitors"}
-
-        # Run comparison with error handling
-        try:
-            comparison_agent = ComparisonAgent()
-            comparison_result = await comparison_agent.process({
-                "target": target_company,
-                "competitors": competitor_data
-            })
-        except Exception as e:
-            print(f"Comparison agent error: {str(e)}")
-            print(traceback.format_exc())
-            return {
-                "error": "Comparison failed",
-                "detail": str(e),
-                "target": target_company,
-                "competitors": competitor_data
-            }
-
-        return {
-            "status": "success",
+        comparison_result = await ComparisonAgent().process({
             "target": target_company,
             "competitors": competitor_data,
-            "comparison": comparison_result.get("comparison", {}),
-            "generated_at": datetime.now().isoformat()
+            "on_step": on_step,
+        })
+    except Exception as e:
+        print(f"Comparison agent error: {str(e)}")
+        print(traceback.format_exc())
+        return {
+            "error": "Comparison failed",
+            "detail": str(e),
+            "target": target_company,
+            "competitors": competitor_data
         }
 
+    result = {
+        "status": "success",
+        "target": target_company,
+        "competitors": competitor_data,
+        "comparison": comparison_result.get("comparison", {}),
+        "generated_at": datetime.now().isoformat()
+    }
+    # Only save full AI results, so a run where the AI was busy is tried again next time
+    if result["comparison"].get("ai") and result["comparison"].get("strategy"):
+        company_store.save_comparison(key, result)
+    return result
+
+
+@app.post("/api/compare")
+async def compare_companies(request: dict):
+    """Compare target company with competitors (one answer at the end)."""
+    try:
+        return await _compare(request)
     except Exception as e:
         print(f"API error: {str(e)}")
         print(traceback.format_exc())
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/compare/stream")
+async def compare_companies_stream(request: dict):
+    """Same as /api/compare, but sends one JSON line per step while it works,
+    then {"done": <result>} at the end. The Compare page uses it to show progress."""
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def on_step(step: str, text: str) -> None:
+        await queue.put({"step": step, "text": text})
+
+    async def run():
+        try:
+            await queue.put({"done": await _compare(request, on_step)})
+        except Exception as e:
+            print(traceback.format_exc())
+            await queue.put({"done": {"error": "Comparison failed", "detail": str(e)}})
+
+    async def events():
+        task = asyncio.create_task(run())
+        while True:
+            event = await queue.get()
+            yield json.dumps(event, default=str) + "\n"
+            if "done" in event:
+                break
+        await task
+
+    return StreamingResponse(events(), media_type="application/x-ndjson")

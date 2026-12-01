@@ -7,6 +7,7 @@ import {
 import { motion } from 'framer-motion';
 import axios from 'axios';
 import { Search, Business, LocationOn } from '@mui/icons-material';
+import Pager, { pageSlice } from './common/Pager';
 
 const API_URL = 'http://localhost:8000/api';
 
@@ -25,6 +26,8 @@ const CompanyDiscovery = ({ onUrlsSelect }) => {
   const [loadingMore, setLoadingMore] = useState(false);
   const [removedTotal, setRemovedTotal] = useState(0);
   const [engineLabel, setEngineLabel] = useState('');
+  const [page, setPage] = useState(1);
+  const [perPage, setPerPage] = useState(10);
 
   const describe = (count, removed, engine) =>
     `Showing ${count} companies found using ${engine}` +
@@ -62,6 +65,7 @@ const CompanyDiscovery = ({ onUrlsSelect }) => {
       } else {
         const companyList = response.data.companies || [];
         setCompanies(companyList);
+        setPage(1);
         const engine = response.data.search_engine === 'serper' ? 'Google' : 'free search';
         const removed = response.data.removed_count || 0;
         setEngineLabel(engine);
@@ -98,6 +102,7 @@ const CompanyDiscovery = ({ onUrlsSelect }) => {
         const all = [...companies, ...added];
         const removed = removedTotal + (response.data.removed_count || 0);
         setCompanies(all);
+        if (added.length) setPage(Math.floor(companies.length / perPage) + 1);
         setRemovedTotal(removed);
         setHasMore(!!response.data.has_more);
         setMessage(describe(all.length, removed, engineLabel));
@@ -137,6 +142,8 @@ const CompanyDiscovery = ({ onUrlsSelect }) => {
 
   const popularTypes = ['Software Development', 'Digital Marketing', 'AI Development', 'Web Development', 'Mobile App Development'];
   const popularLocations = ['Pune', 'Bangalore', 'Mumbai', 'Delhi', 'Hyderabad', 'Chennai', 'Baner, Pune'];
+
+  const paged = pageSlice(companies, page, perPage);
 
   return (
     <Paper sx={{ p: 3, mb: 3, borderRadius: 3, border: '1px solid var(--border)' }}>
@@ -303,12 +310,14 @@ const CompanyDiscovery = ({ onUrlsSelect }) => {
                 </TableRow>
               </TableHead>
               <TableBody>
-                {companies.map((company, index) => (
+                {paged.items.map((company, i) => {
+                  const index = (paged.page - 1) * perPage + i;
+                  return (
                   <motion.tr
                     key={company.website || index}
                     initial={{ opacity: 0, y: 10 }}
                     animate={{ opacity: 1, y: 0 }}
-                    transition={{ delay: index * 0.02 }}
+                    transition={{ delay: i * 0.02 }}
                   >
                     <TableCell padding="checkbox">
                       <Checkbox
@@ -376,10 +385,13 @@ const CompanyDiscovery = ({ onUrlsSelect }) => {
                       )}
                     </TableCell>
                   </motion.tr>
-                ))}
+                  );
+                })}
               </TableBody>
             </Table>
           </TableContainer>
+          <Pager total={companies.length} page={paged.page} perPage={perPage}
+            options={[10, 25, 50]} onPage={setPage} onPerPage={(n) => { setPerPage(n); setPage(1); }} />
           {hasMore && (
             <Box sx={{ display: 'flex', justifyContent: 'center', mt: 2 }}>
               <Button

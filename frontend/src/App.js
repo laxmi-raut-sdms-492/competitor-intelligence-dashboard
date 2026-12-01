@@ -67,6 +67,18 @@ const makeTheme = (mode) => createTheme({
     divider: mode === 'dark' ? '#2c2a47' : '#e6e3f3',
   },
   shape: { borderRadius: 12 },
+  components: {
+    // Every dropdown opens just below its box and scrolls when the list is long
+    MuiSelect: {
+      defaultProps: {
+        MenuProps: {
+          anchorOrigin: { vertical: 'bottom', horizontal: 'left' },
+          transformOrigin: { vertical: 'top', horizontal: 'left' },
+          slotProps: { paper: { sx: { maxHeight: 320, mt: 0.5 } } },
+        },
+      },
+    },
+  },
   typography: {
     fontFamily: '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
   }

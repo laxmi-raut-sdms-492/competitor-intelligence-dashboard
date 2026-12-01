@@ -10,6 +10,7 @@ DB_PASSWORD). If the database can't be reached, analysing still works; the
 companies just aren't saved.
 """
 
+import json
 import logging
 import os
 from datetime import datetime, timedelta
@@ -53,6 +54,17 @@ class NameGroup(Base):
     name_key: Mapped[str] = mapped_column(String(300))       # lower-cased name
     group_name: Mapped[str] = mapped_column(String(100))
     by_ai: Mapped[bool] = mapped_column(default=True)
+
+
+class SavedComparison(Base):
+    """Compare page: the last result for one set of companies, so running the same
+    comparison again is instant (until one of the companies is analysed again)."""
+    __tablename__ = "saved_comparisons"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    key: Mapped[str] = mapped_column(Text, unique=True, index=True)   # "you.com|rival1.com,rival2.com"
+    result: Mapped[Dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
 
 
 _engine = None
@@ -191,10 +203,45 @@ def _names(value) -> List[str]:
     return out
 
 
+_US_STATES = {
+    "alabama", "alaska", "arizona", "arkansas", "california", "colorado", "connecticut", "delaware",
+    "florida", "georgia", "hawaii", "idaho", "illinois", "indiana", "iowa", "kansas", "kentucky",
+    "louisiana", "maine", "maryland", "massachusetts", "michigan", "minnesota", "mississippi",
+    "missouri", "montana", "nebraska", "nevada", "new hampshire", "new jersey", "new mexico",
+    "new york", "north carolina", "north dakota", "ohio", "oklahoma", "oregon", "pennsylvania",
+    "rhode island", "south carolina", "south dakota", "tennessee", "texas", "utah", "vermont",
+    "virginia", "washington", "west virginia", "wisconsin", "wyoming", "district of columbia",
+}
+_US_STATE_CODES = {
+    "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA", "HI", "ID", "IL", "IN", "IA", "KS",
+    "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY",
+    "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV",
+    "WI", "WY", "DC",
+}
+_COUNTRIES = {
+    "usa": "USA", "us": "USA", "u.s.": "USA", "u.s.a.": "USA", "united states": "USA",
+    "united states of america": "USA", "uk": "UK", "united kingdom": "UK", "england": "UK",
+    "canada": "Canada", "australia": "Australia", "germany": "Germany", "france": "France",
+    "netherlands": "Netherlands", "ireland": "Ireland", "singapore": "Singapore", "uae": "UAE",
+    "united arab emirates": "UAE", "japan": "Japan", "china": "China", "israel": "Israel",
+    "sweden": "Sweden", "switzerland": "Switzerland", "spain": "Spain", "italy": "Italy",
+}
+
+
 def _city(headquarters) -> str:
+    """City for Indian companies; country (e.g. USA) for companies outside India."""
     if not isinstance(headquarters, str) or not headquarters.strip():
         return ""
-    return headquarters.split(",")[0].strip().rstrip(".").title()
+    parts = [p.strip().rstrip(".").strip() for p in headquarters.split(",") if p.strip()]
+    if not parts:
+        return ""
+    for part in parts[1:]:
+        key = part.lower()
+        if key in _COUNTRIES:
+            return _COUNTRIES[key]
+        if key in _US_STATES or part in _US_STATE_CODES:
+            return "USA"
+    return parts[0].title()
 
 
 def dashboard_data() -> Dict:
@@ -263,3 +310,47 @@ def dashboard_data() -> Dict:
                 c[kind] = groups
 
     return {"companies": companies, "grouped_by_ai": missing == 0, "ai_used_now": ai_used}
+
+
+# ---------- Saved comparisons (Compare page) ----------
+
+def comparison_key(target_url: str, competitor_urls: List[str]) -> str:
+    """Same companies = same key, whatever the order of the competitors or the URL spelling."""
+    rivals = sorted({site_key(u) for u in competitor_urls if u})
+    return f"{site_key(target_url)}|{','.join(rivals)}"
+
+
+def get_saved_comparison(key: str, max_age_days: int = 7) -> Optional[Dict]:
+    """The saved result, or None when there is none, it is older than max_age_days,
+    or one of its companies was analysed again after it was made."""
+    try:
+        engine = _get_engine()
+        with Session(engine) as session:
+            row = session.scalar(select(SavedComparison).where(SavedComparison.key == key))
+            if row is None or row.created_at < datetime.now() - timedelta(days=max_age_days):
+                return None
+            target, _, rivals = key.partition("|")
+            keys = [target] + [k for k in rivals.split(",") if k]
+            changed = session.scalar(select(AnalyzedCompany.id).where(
+                AnalyzedCompany.site_key.in_(keys), AnalyzedCompany.updated_at > row.created_at).limit(1))
+            if changed:
+                return None
+            return {**row.result, "saved_at": row.created_at.isoformat()}
+    except Exception as e:
+        logger.warning(f"Could not read saved comparison: {e}")
+        return None
+
+
+def save_comparison(key: str, result: Dict) -> None:
+    try:
+        engine = _get_engine()
+        with Session(engine) as session:
+            row = session.scalar(select(SavedComparison).where(SavedComparison.key == key))
+            if row is None:
+                row = SavedComparison(key=key)
+                session.add(row)
+            row.result = json.loads(json.dumps(result, default=str))   # dates etc. -> text, like the API sends
+            row.created_at = datetime.now()
+            session.commit()
+    except Exception as e:
+        logger.warning(f"Could not save comparison: {e}")

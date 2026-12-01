@@ -80,80 +80,402 @@ export const copySummaryToClipboard = async (result) => {
   }
 };
 
+// ---------- PDF report ----------
+
+const C = {
+  purple: [99, 102, 241], violet: [139, 92, 246], dark: [15, 23, 42], text: [51, 65, 85],
+  muted: [100, 116, 139], faint: [148, 163, 184], line: [226, 232, 240], soft: [238, 242, 255],
+  panel: [248, 250, 252], white: [255, 255, 255],
+  green: [16, 185, 129], greenSoft: [220, 252, 231], greenText: [4, 120, 87],
+  red: [239, 68, 68], redSoft: [254, 226, 226], redText: [185, 28, 28],
+  amber: [245, 158, 11], amberSoft: [254, 243, 199], amberText: [180, 83, 9],
+  grey: [100, 116, 139], greySoft: [241, 245, 249], greyText: [71, 85, 105],
+};
+const TONES = {
+  green: [C.greenSoft, C.greenText], red: [C.redSoft, C.redText],
+  grey: [C.greySoft, C.greyText], purple: [C.soft, [67, 56, 202]],
+};
+const LEVEL_COLORS = { high: C.red, medium: C.amber, low: C.green };
+const STRATEGY_STYLE = {
+  fill: { title: 'Fill: gaps worth adding', color: C.purple, bg: C.soft },
+  defend: { title: 'Defend: your strengths to push', color: C.green, bg: [236, 253, 245] },
+  ignore: { title: "Ignore: doesn't fit your business", color: C.grey, bg: C.panel },
+};
+
+const mix = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+
+// The built-in PDF font only knows Western characters: swap or drop the rest
+const clean = (v) => String(v ?? '')
+  .replace(/[‘’‛]/g, "'").replace(/[“”]/g, '"')
+  .replace(/[–—−]/g, '-').replace(/…/g, '...').replace(/₹/g, 'Rs. ')
+  .replace(/•/g, '-')
+  .replace(/[^\t\n\r -~\u00A0-\u00FF]/g, '')
+  .trim();
+
+// Company fields come as strings, lists of strings or lists of {name}: read them all the same way
+const names = (v) => {
+  if (!v) return [];
+  if (typeof v === 'string') return clean(v) ? [clean(v)] : [];
+  if (Array.isArray(v)) {
+    return v.map((x) => (typeof x === 'string' ? x : (x && typeof x === 'object' ? (x.name || x.title || x.company || '') : '')))
+      .map(clean).filter(Boolean);
+  }
+  if (typeof v === 'object') return names(v.names || v.list || v.items);
+  return [];
+};
+const people = (v) => (Array.isArray(v) ? v : []).map((p) => {
+  if (typeof p === 'string') return p;
+  if (!p || !p.name) return '';
+  const role = p.title || p.role || p.position;
+  return role ? `${p.name} (${role})` : p.name;
+}).map(clean).filter(Boolean);
+const place = (hq) => {
+  if (typeof hq === 'string') return clean(hq).replace(/\.$/, '');
+  if (hq && typeof hq === 'object') return clean([hq.city, hq.state, hq.country].filter(Boolean).join(', '));
+  return '';
+};
+const sizeOf = (c) => {
+  const s = c.company_size;
+  const v = s && typeof s === 'object' ? s.category : s;
+  return v && v !== 'Unknown' ? clean(v) : '';
+};
+const employeesOf = (c) => {
+  const s = c.company_size;
+  const e = s && typeof s === 'object' ? (s.employee_range || s.employees) : null;
+  if (e) return clean(e);
+  const t = typeof c.team_size === 'object' ? c.team_size?.count : c.team_size;
+  return Number(t) > 0 ? String(t) : '';
+};
+const foundedOf = (c) => {
+  const y = clean(c.founded_year);
+  return /^\d{4}$/.test(y) ? y : '';
+};
+const contactOf = (c) => {
+  const ct = c.contact && typeof c.contact === 'object' ? c.contact : {};
+  const plain = (o) => (o && typeof o === 'object' && !Array.isArray(o) ? o : {});
+  const social = { ...plain(c.social_links), ...plain(ct.social) };
+  return {
+    emails: names(ct.emails),
+    phones: names(ct.phones),
+    social: Object.entries(social).filter(([, u]) => typeof u === 'string' && u.trim()).map(([k, u]) => [k, clean(u)]),
+  };
+};
+const titleCase = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
 export const downloadComparisonPdf = (result) => {
   const { target, competitors, services, tech, strategy } = getParts(result);
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
-  const margin = 40;
-  const purple = [99, 102, 241];
-  let y = margin;
+  const W = doc.internal.pageSize.getWidth();
+  const H = doc.internal.pageSize.getHeight();
+  const M = 40;
+  const CW = W - 2 * M;
+  const TOP = 64;
+  const BOTTOM = H - 50;
+  const me = clean(companyName(target));
+  let y = 0;
 
-  // Title
-  doc.setFont('helvetica', 'bold').setFontSize(18).setTextColor(15, 23, 42);
-  doc.text('Competitor Comparison Report', margin, y);
-  y += 20;
-  doc.setFont('helvetica', 'normal').setFontSize(10).setTextColor(100, 116, 139);
-  doc.text(`Generated on ${today()} by Competitor Intel`, margin, y);
-  y += 24;
+  // --- drawing helpers (y = top of the next thing to draw) ---
+  const fill = (rgb) => doc.setFillColor(...rgb);
+  const font = (size, style = 'normal', color = C.text) => doc.setFont('helvetica', style).setFontSize(size).setTextColor(...color);
+  const text = (t, x, yy, opts = {}) => doc.text(t, x, yy, { baseline: 'top', ...opts });
+  const wrap = (t, width) => doc.splitTextToSize(clean(t), width);
+  const newPage = () => { doc.addPage(); y = TOP; };
+  const ensure = (h) => { if (y + h > BOTTOM) newPage(); };
 
-  // Companies
-  doc.setFontSize(11).setTextColor(15, 23, 42);
-  doc.setFont('helvetica', 'bold').text('Your company:', margin, y);
-  doc.setFont('helvetica', 'normal').text(`${companyName(target)}${target.url ? `  (${target.url})` : ''}`, margin + 85, y);
-  y += 16;
-  doc.setFont('helvetica', 'bold').text('Competitors:', margin, y);
-  const compText = doc.splitTextToSize(list(competitors.map((c) => `${companyName(c)}${c.url ? ` (${c.url})` : ''}`)), 430);
-  doc.setFont('helvetica', 'normal').text(compText, margin + 85, y);
-  y += compText.length * 14 + 10;
-
-  const section = (title, body) => {
-    autoTable(doc, {
-      startY: y,
-      head: [[title, '']],
-      body,
-      theme: 'grid',
-      margin: { left: margin, right: margin },
-      headStyles: { fillColor: purple, textColor: 255, fontStyle: 'bold' },
-      columnStyles: { 0: { cellWidth: 160, fontStyle: 'bold' } },
-      styles: { fontSize: 10, cellPadding: 6, valign: 'top' },
-    });
-    y = doc.lastAutoTable.finalY + 18;
+  const para = (t, { size = 10, style = 'normal', color = C.text, x = M, width = CW, gap = 8 } = {}) => {
+    font(size, style, color);
+    wrap(t, width).forEach((line) => { ensure(size * 1.4); text(line, x, y); y += size * 1.4; });
+    y += gap;
   };
 
-  section('Services', [
-    ['Common services', list(services.common_services)],
-    ['Only you offer', list(services.unique_to_target)],
-    ['Missing (competitors offer)', list(services.missing_from_target)],
-  ]);
+  const heading = (title, sub) => {
+    ensure(80);
+    fill(C.purple); doc.roundedRect(M, y, 4, 20, 2, 2, 'F');
+    font(15, 'bold', C.dark); text(clean(title), M + 12, y + 3);
+    y += 26;
+    if (sub) para(sub, { size: 9.5, color: C.muted, x: M + 12, width: CW - 12, gap: 4 });
+    y += 8;
+  };
 
-  section('Technologies', [
-    ['Shared technologies', list(tech.common_technologies)],
-    ['Only you use', list(tech.unique_to_target)],
-    ['Missing (competitors use)', list(tech.missing_from_target)],
-  ]);
+  const subheading = (label, count, color = C.dark) => {
+    ensure(40);
+    font(10.5, 'bold', color); text(clean(label), M, y);
+    if (count !== undefined) {
+      const w = doc.getTextWidth(clean(label));
+      font(10, 'normal', C.faint); text(`(${count})`, M + w + 5, y);
+    }
+    y += 17;
+  };
 
-  if (strategy?.verdict) section('Verdict', [[{ content: strategy.verdict, colSpan: 2 }]]);
+  // Rounded "pills" that wrap onto new lines and new pages
+  const chips = (items, tone, empty = 'None found') => {
+    const [bg, fg] = TONES[tone];
+    if (!items.length) { ensure(16); font(9, 'italic', C.faint); text(empty, M, y); y += 22; return; }
+    const h = 17; const padX = 7; const gap = 5;
+    let x = M;
+    ensure(h);
+    items.forEach((raw) => {
+      font(8.5, 'normal', fg);
+      let t = clean(raw);
+      if (doc.getTextWidth(t) > CW - 2 * padX) {
+        while (t.length > 4 && doc.getTextWidth(`${t}...`) > CW - 2 * padX) t = t.slice(0, -1);
+        t = `${t}...`;
+      }
+      const w = doc.getTextWidth(t) + 2 * padX;
+      if (x + w > M + CW) { x = M; y += h + gap; ensure(h); }
+      fill(bg); doc.roundedRect(x, y, w, h, 8.5, 8.5, 'F');
+      font(8.5, 'normal', fg); text(t, x + padX, y + h / 2, { baseline: 'middle' });
+      x += w + gap;
+    });
+    y += h + 14;
+  };
 
-  if (strategy?.overlap?.length) {
-    section('Is this a real competitor?', strategy.overlap.map((o) => [
-      `${o.competitor}\n${o.level} overlap (${o.score}/100)`, o.summary || '',
-    ]));
+  // Box with a coloured left bar; rows are measured first so the box never splits across pages
+  const card = (rows, { bar = C.purple, bg = C.panel, pad = 12 } = {}) => {
+    const inner = CW - 2 * pad - 4;
+    const measured = rows.filter((r) => r && clean(r.text)).map((r) => {
+      const size = r.size || 10;
+      font(size, r.style || 'normal');
+      return { ...r, size, lines: wrap(r.text, inner - (r.indent || 0)) };
+    });
+    const height = measured.reduce((h, r) => h + r.lines.length * r.size * 1.4 + (r.gap ?? 4), 0) + 2 * pad - 4;
+    ensure(height);
+    fill(bg); doc.roundedRect(M, y, CW, height, 6, 6, 'F');
+    fill(bar); doc.roundedRect(M, y, 4, height, 2, 2, 'F');
+    let yy = y + pad;
+    measured.forEach((r) => {
+      font(r.size, r.style || 'normal', r.color || C.text);
+      r.lines.forEach((line) => { text(line, M + pad + 4 + (r.indent || 0), yy); yy += r.size * 1.4; });
+      yy += r.gap ?? 4;
+    });
+    y += height + 10;
+  };
+
+  // ---------- Page 1: cover ----------
+  const bannerH = 180;
+  for (let i = 0; i < 80; i += 1) {
+    fill(mix(C.purple, C.violet, i / 79));
+    doc.rect((i * W) / 80, 0, W / 80 + 1, bannerH, 'F');
+  }
+  font(9, 'bold', [224, 231, 255]); text('COMPETITOR INTEL', M, 38, { charSpace: 1.5 });
+  font(26, 'bold', C.white); text('Competitor Comparison Report', M, 58);
+  font(13, 'normal', [238, 242, 255]);
+  const vs = wrap(`${me}  vs  ${competitors.map((c) => clean(companyName(c))).join(', ')}`, CW).slice(0, 2);
+  text(vs, M, 98);
+  font(10, 'normal', [224, 231, 255]); text(`Generated on ${today()}`, M, 145);
+  y = bannerH + 24;
+
+  // Number tiles
+  const missingCount = (services.missing_from_target || []).length + (tech.missing_from_target || []).length;
+  const tiles = [
+    [competitors.length, 'Competitors compared', C.purple],
+    [(services.common_services || []).length, 'Services in common', C.grey],
+    [(services.unique_to_target || []).length, 'Services only you offer', C.green],
+    [missingCount, 'Gaps found (services + tech)', C.red],
+  ];
+  const tileGap = 10;
+  const tileW = (CW - tileGap * (tiles.length - 1)) / tiles.length;
+  tiles.forEach(([n, label, color], i) => {
+    const x = M + i * (tileW + tileGap);
+    fill(C.panel); doc.roundedRect(x, y, tileW, 66, 6, 6, 'F');
+    fill(color); doc.roundedRect(x, y, tileW, 3, 1.5, 1.5, 'F');
+    font(22, 'bold', color); text(String(n), x + 12, y + 14);
+    font(8.5, 'normal', C.muted); text(wrap(label, tileW - 24), x + 12, y + 44);
+  });
+  y += 66 + 24;
+
+  // Summary: verdict + top actions
+  heading('Summary', 'The short version: how close these competitors are and what to do first.');
+  if (strategy?.verdict) {
+    card([
+      { text: 'Verdict', size: 9, style: 'bold', color: C.purple, gap: 3 },
+      { text: strategy.verdict, size: 11.5, style: 'bold', color: C.dark, gap: 0 },
+    ], { bar: C.purple, bg: C.soft, pad: 14 });
+  }
+  const topActions = [...(strategy?.fill || []), ...(strategy?.defend || [])].slice(0, 3);
+  if (topActions.length) {
+    subheading('Top actions');
+    topActions.forEach((rec, i) => {
+      font(10, 'normal');
+      const why = wrap(rec.why || '', CW - 34);
+      ensure(18 + why.length * 13);
+      fill(C.purple); doc.circle(M + 10, y + 8, 9, 'F');
+      font(9.5, 'bold', C.white); text(String(i + 1), M + 10, y + 8, { align: 'center', baseline: 'middle' });
+      font(10.5, 'bold', C.dark); text(wrap(rec.title || '', CW - 34), M + 28, y + 1);
+      y += 16;
+      font(9.5, 'normal', C.text); text(why, M + 28, y);
+      y += why.length * 13 + 10;
+    });
+  } else if (!strategy) {
+    para('No AI strategy was available for this comparison.', { size: 9.5, color: C.muted });
   }
 
-  STRATEGY_GROUPS.forEach(([key, title]) => {
-    if (!strategy?.[key]?.length) return;
-    section(title, strategy[key].map((rec) => [
-      rec.title || '',
-      [rec.why, rec.items?.length ? `Related: ${rec.items.join(', ')}` : '',
-        ...(rec.steps || []).map((step, i) => `${i + 1}. ${step}`)].filter(Boolean).join('\n'),
-    ]));
+  // ---------- Snapshot table ----------
+  y += 6;
+  heading('Company snapshot', 'You and every competitor side by side.');
+  const all = [target, ...competitors];
+  autoTable(doc, {
+    startY: y,
+    margin: { left: M, right: M, top: TOP, bottom: H - BOTTOM },
+    head: [['Company', 'Location', 'Size', 'Employees', 'Founded', 'Services', 'Tech']],
+    body: all.map((c, i) => [
+      `${clean(companyName(c))}${i === 0 ? '  (You)' : ''}`,
+      place(c.headquarters) || '-', sizeOf(c) || '-', employeesOf(c) || '-', foundedOf(c) || '-',
+      String(names(c.services).length), String(names(c.tech_stack).length),
+    ]),
+    theme: 'plain',
+    styles: { fontSize: 9, cellPadding: { top: 7, bottom: 7, left: 6, right: 6 }, textColor: C.text, lineColor: C.line, lineWidth: { bottom: 0.5 } },
+    headStyles: { fillColor: C.purple, textColor: 255, fontStyle: 'bold', lineWidth: 0 },
+    columnStyles: { 0: { fontStyle: 'bold', textColor: C.dark, cellWidth: 140 }, 5: { halign: 'center' }, 6: { halign: 'center' } },
+    didParseCell: (d) => { if (d.section === 'body' && d.row.index === 0) d.cell.styles.fillColor = C.soft; },
+  });
+  y = doc.lastAutoTable.finalY + 26;
+
+  // ---------- Overlap ----------
+  if (strategy?.overlap?.length) {
+    heading('Is this a real competitor?', 'How much each company really competes with you, scored 0-100.');
+    strategy.overlap.forEach((o) => {
+      const level = String(o.level || '').toLowerCase();
+      const color = LEVEL_COLORS[level] || C.grey;
+      const score = Math.max(0, Math.min(100, Number(o.score) || 0));
+      font(9.5, 'normal');
+      const summary = wrap(o.summary || '', CW - 28);
+      const h = 52 + summary.length * 13;
+      ensure(h + 10);
+      fill(C.panel); doc.roundedRect(M, y, CW, h, 6, 6, 'F');
+      font(11.5, 'bold', C.dark); text(clean(o.competitor || 'Competitor'), M + 14, y + 12);
+      const badge = `${titleCase(level || 'unknown')} overlap`;
+      font(8.5, 'bold', C.white);
+      const bw = doc.getTextWidth(badge) + 16;
+      fill(color); doc.roundedRect(M + CW - 14 - bw, y + 10, bw, 16, 8, 8, 'F');
+      text(badge, M + CW - 14 - bw / 2, y + 18, { align: 'center', baseline: 'middle' });
+      const barW = CW - 28 - 50;
+      fill(C.line); doc.roundedRect(M + 14, y + 33, barW, 6, 3, 3, 'F');
+      if (score) { fill(color); doc.roundedRect(M + 14, y + 33, Math.max(6, (barW * score) / 100), 6, 3, 3, 'F'); }
+      font(9, 'bold', color); text(`${score}/100`, M + CW - 14, y + 31, { align: 'right' });
+      font(9.5, 'normal', C.text); text(summary, M + 14, y + 46);
+      y += h + 10;
+    });
+    y += 10;
+  }
+
+  // ---------- Services & technologies ----------
+  heading('Services', 'What you offer compared with your competitors.');
+  subheading('Only you offer', (services.unique_to_target || []).length, C.greenText);
+  chips(services.unique_to_target || [], 'green');
+  subheading('Missing: competitors offer, you don\'t', (services.missing_from_target || []).length, C.redText);
+  chips(services.missing_from_target || [], 'red');
+  subheading('In common', (services.common_services || []).length, C.greyText);
+  chips(services.common_services || [], 'grey');
+
+  heading('Technologies', 'The tools and platforms each side works with.');
+  subheading('Only you use', (tech.unique_to_target || []).length, C.greenText);
+  chips(tech.unique_to_target || [], 'green');
+  subheading('Missing: competitors use, you don\'t', (tech.missing_from_target || []).length, C.redText);
+  chips(tech.missing_from_target || [], 'red');
+  subheading('Shared', (tech.common_technologies || []).length, C.greyText);
+  chips(tech.common_technologies || [], 'grey');
+
+  // ---------- Strategy ----------
+  if (strategy && STRATEGY_GROUPS.some(([key]) => strategy[key]?.length)) {
+    heading('Strategy: what to do next', 'Which gaps to fill, which strengths to defend, and what to leave alone.');
+    STRATEGY_GROUPS.forEach(([key]) => {
+      if (!strategy[key]?.length) return;
+      const style = STRATEGY_STYLE[key];
+      subheading(style.title, undefined, style.color);
+      strategy[key].forEach((rec) => card([
+        { text: rec.title, size: 11, style: 'bold', color: C.dark, gap: 3 },
+        { text: rec.why, size: 9.5, color: C.text, gap: 5 },
+        rec.items?.length ? { text: `Related: ${rec.items.join(', ')}`, size: 8.5, style: 'italic', color: C.muted, gap: 5 } : null,
+        ...(rec.steps || []).map((step, i) => ({ text: `${i + 1}.  ${step}`, size: 9.5, color: C.text, indent: 6, gap: 2 })),
+      ], { bar: style.color, bg: style.bg }));
+      y += 4;
+    });
+  }
+
+  // ---------- One profile page per company ----------
+  all.forEach((c, i) => {
+    newPage();
+    const name = clean(companyName(c));
+    fill(C.soft); doc.roundedRect(M, y, CW, 64, 8, 8, 'F');
+    fill(i === 0 ? C.purple : C.grey); doc.roundedRect(M, y, 4, 64, 2, 2, 'F');
+    const tag = i === 0 ? 'YOUR COMPANY' : `COMPETITOR ${i}`;
+    font(8, 'bold', i === 0 ? C.purple : C.muted); text(tag, M + 16, y + 12, { charSpace: 1 });
+    font(18, 'bold', C.dark); text(wrap(name, CW - 32)[0], M + 16, y + 24);
+    if (c.url) {
+      font(9, 'normal', C.purple);
+      doc.textWithLink(clean(c.url), M + 16, y + 46, { url: c.url, baseline: 'top' });
+    }
+    y += 78;
+
+    // Fact tiles
+    const facts = [['Location', place(c.headquarters)], ['Size', sizeOf(c)], ['Employees', employeesOf(c)], ['Founded', foundedOf(c)]];
+    const fw = (CW - 30) / 4;
+    facts.forEach(([label, value], k) => {
+      const x = M + k * (fw + 10);
+      fill(C.panel); doc.roundedRect(x, y, fw, 44, 6, 6, 'F');
+      font(8, 'normal', C.muted); text(label, x + 10, y + 9);
+      // shrink long values to fit the box, then cut with "..." if still too long
+      let size = 10.5;
+      let v = value || 'Unknown';
+      font(size, 'bold', value ? C.dark : C.faint);
+      while (size > 8 && doc.getTextWidth(v) > fw - 20) { size -= 0.5; font(size, 'bold', value ? C.dark : C.faint); }
+      if (doc.getTextWidth(v) > fw - 20) {
+        while (v.length > 4 && doc.getTextWidth(`${v}...`) > fw - 20) v = v.slice(0, -1);
+        v = `${v}...`;
+      }
+      text(v, x + 10, y + 23);
+    });
+    y += 58;
+
+    const about = c.about || c.meta_description;
+    if (c.business_type || about) {
+      subheading('About');
+      if (c.business_type) para(c.business_type, { size: 9.5, style: 'italic', color: C.muted, gap: 4 });
+      if (about) para(about, { size: 10, gap: 10 });
+    }
+    subheading('Services', names(c.services).length);
+    chips(names(c.services), 'purple');
+    subheading('Technologies', names(c.tech_stack).length);
+    chips(names(c.tech_stack), 'grey');
+    const industries = names(c.industry);
+    if (industries.length) { subheading('Industries served', industries.length); chips(industries, 'grey'); }
+    const clients = names(c.clients);
+    if (clients.length) { subheading('Clients', clients.length); chips(clients, 'green'); }
+
+    const team = [...new Set([...names(c.founders).map((f) => `${f} (Founder)`), ...people(c.leadership)])];
+    if (team.length) { subheading('Founders & leadership'); para(team.join(',  '), { size: 9.5 }); }
+
+    const { emails, phones, social } = contactOf(c);
+    if (emails.length || phones.length || social.length) {
+      ensure(17 + (emails.length ? 17 : 0) + (phones.length ? 17 : 0) + social.length * 14);  // keep the block together
+      subheading('Contact');
+      if (emails.length) para(`Email: ${emails.join(',  ')}`, { size: 9.5, gap: 3 });
+      if (phones.length) para(`Phone: ${phones.join(',  ')}`, { size: 9.5, gap: 3 });
+      social.forEach(([network, url]) => {
+        ensure(14);
+        font(9.5, 'bold', C.text); text(`${titleCase(network)}:`, M, y);
+        const w = doc.getTextWidth(`${titleCase(network)}: `);
+        font(9.5, 'normal', C.purple);
+        doc.textWithLink(wrap(url, CW - w)[0], M + w, y, { url, baseline: 'top' });
+        y += 14;
+      });
+    }
   });
 
-  // Page numbers
+  // ---------- Header + footer on every page ----------
   const pages = doc.getNumberOfPages();
   for (let i = 1; i <= pages; i += 1) {
     doc.setPage(i);
-    doc.setFontSize(9).setTextColor(148, 163, 184);
-    doc.text(`Page ${i} of ${pages}`, doc.internal.pageSize.getWidth() - margin, doc.internal.pageSize.getHeight() - 20, { align: 'right' });
+    if (i > 1) {
+      font(8.5, 'bold', C.purple); text('Competitor Comparison Report', M, 26);
+      font(8.5, 'normal', C.muted); text(me, W - M, 26, { align: 'right' });
+      doc.setDrawColor(...C.line).setLineWidth(0.5).line(M, 42, W - M, 42);
+    }
+    doc.setDrawColor(...C.line).setLineWidth(0.5).line(M, H - 36, W - M, H - 36);
+    font(8, 'normal', C.faint);
+    text(`Generated by Competitor Intel on ${today()}`, M, H - 28);
+    text(`Page ${i} of ${pages}`, W - M, H - 28, { align: 'right' });
   }
 
   const safeName = companyName(target).replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'company';
