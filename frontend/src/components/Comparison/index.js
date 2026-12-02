@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Box, Paper, Typography, TextField, Button, Chip,
   Grid, Card, CardContent,
@@ -103,14 +103,6 @@ const Comparison = () => {
   const [openStrategy, setOpenStrategy] = useState({});   // which strategy titles are clicked open
   const [toast, setToast] = useState(null);
   const [step, setStep] = useState(null);          // {key, text}: the step running now
-  const [seconds, setSeconds] = useState(0);       // time since Run Analysis was clicked
-
-  useEffect(() => {
-    if (!loading) return undefined;
-    setSeconds(0);
-    const timer = setInterval(() => setSeconds(s => s + 1), 1000);
-    return () => clearInterval(timer);
-  }, [loading]);
 
   const handleDownload = () => {
     try {
@@ -239,9 +231,6 @@ const Comparison = () => {
         </Box>
         <Typography variant="h5" sx={{ mt: 4, fontWeight: 700, color: 'var(--text)' }}>
           Comparing your company with competitors
-        </Typography>
-        <Typography variant="body1" color="text.secondary" sx={{ mt: 1 }}>
-          {seconds}s · usually 15-40 seconds, up to 2 minutes when websites need reading
         </Typography>
         <Paper elevation={0} sx={{ mt: 3, p: 2.5, width: '100%', maxWidth: 440, borderRadius: 3, border: '1px solid var(--border)', bgcolor: 'var(--surface)', textAlign: 'left' }}>
           {STEPS.map((st, i) => {
