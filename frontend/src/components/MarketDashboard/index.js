@@ -14,6 +14,7 @@ import {
   SettingsApplications as ServiceIcon, Code as CodeIcon, Close as CloseIcon, Search as SearchIcon
 } from '@mui/icons-material';
 import { SIZE_ORDER, sizeColor } from '../../utils/sizeColors';
+import TypeChips, { byType, typeLabel } from '../common/TechTypeChips';
 import {
   Bar, BarChart, CartesianGrid, Cell, LabelList, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis
 } from 'recharts';
@@ -47,37 +48,6 @@ const ERAS = [
   { label: '2010-2017', test: y => y >= 2010 && y <= 2017 },
   { label: '2018 and later', test: y => y >= 2018 },
 ];
-
-// Technology types (sorted by AI on the backend); chip labels for the filters
-const TECH_TYPES = [
-  ['Tech area', 'Tech areas'],
-  ['Language & framework', 'Languages & frameworks'],
-  ['Platform & service', 'Platforms'],
-  ['Software tool', 'Tools'],
-  ['Hardware', 'Hardware'],
-  ['Other', 'Not sorted yet'],
-];
-
-// Filter chips: All + each type that has at least one item (with its count)
-const TypeChips = ({ items, types, value, onChange, color }) => {
-  const counts = {};
-  items.forEach(i => { const t = types[i.name] || 'Other'; counts[t] = (counts[t] || 0) + 1; });
-  const options = [['All', 'All', items.length], ...TECH_TYPES.filter(([k]) => counts[k]).map(([k, l]) => [k, l, counts[k]])];
-  return (
-    <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', mb: 2 }}>
-      {options.map(([key, label, n]) => {
-        const on = value === key;
-        return (
-          <Chip key={key} size="small" clickable onClick={() => onChange(key)} label={`${label} (${n})`}
-            sx={{ fontWeight: 600, bgcolor: on ? color : 'var(--surface-2)', color: on ? '#fff' : TEXT,
-              border: `1px solid ${on ? color : 'var(--border)'}`, '&:hover': { bgcolor: on ? color : 'var(--accent-soft)' } }} />
-        );
-      })}
-    </Box>
-  );
-};
-
-const byType = (items, types, type) => (type === 'All' ? items : items.filter(i => (types[i.name] || 'Other') === type));
 
 const card = { p: 3, borderRadius: 3, border: '1px solid var(--border)', bgcolor: 'var(--surface)', height: '100%' };
 
@@ -383,7 +353,7 @@ const ListPopup = ({ open, onClose, title, items, color, searchable, types }) =>
                 {types && (
                   <Typography component="span" variant="caption"
                     sx={{ ml: 1, px: 0.75, py: 0.25, borderRadius: 1, bgcolor: 'var(--surface-2)', border: '1px solid var(--border)', color: TEXT_2, fontWeight: 600 }}>
-                    {(TECH_TYPES.find(([k]) => k === (types[r.name] || 'Other')) || [])[1]}
+                    {typeLabel(types[r.name])}
                   </Typography>
                 )}
               </Typography>
@@ -609,7 +579,7 @@ const MarketDashboard = ({ onOpenCompetitors }) => {
           </ChartCard>
         </Grid>
         <Grid size={{ xs: 12, md: 6 }}>
-          <ChartCard title="Most used technologies & tools" subtitle={`Top ${TOP_N} ${techType === 'All' ? 'of every type' : (TECH_TYPES.find(([k]) => k === techType) || [])[1]?.toLowerCase()}`}>
+          <ChartCard title="Most used technologies & tools" subtitle={`Top ${TOP_N} ${techType === 'All' ? 'of every type' : typeLabel(techType)?.toLowerCase()}`}>
             <TypeChips items={technologies} types={techTypes} value={techType} onChange={setTechType} color={colors.technologies} />
             <TopBars data={techShown} color={colors.technologies} />
           </ChartCard>

@@ -6,6 +6,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import useKept from '../../utils/keptState';
+import TechTypeChips, { byType } from '../common/TechTypeChips';
 import {
   Alert, Avatar, Box, Button, Chip, CircularProgress, FormControl, Grid, IconButton, InputAdornment,
   InputLabel, LinearProgress, Link, MenuItem, Paper, Select, Table, TableBody, TableCell, TableContainer,
@@ -88,16 +89,23 @@ const Fact = ({ icon, label, value }) => (
   </Box>
 );
 
-const ChipSection = ({ icon, title, items, color = '#6366f1' }) => (
+// types: {item: type} turns on the type filter chips (technologies & tools)
+const ChipSection = ({ icon, title, items, color = '#6366f1', types }) => {
+  const [type, setType] = useState('All');
+  const shown = types ? byType(items, types, type) : items;
+  return (
   <Paper elevation={0} sx={{ ...card, height: '100%' }}>
     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1.5 }}>
       <Box sx={{ color, display: 'flex' }}>{icon}</Box>
       <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>{title}</Typography>
       <Chip size="small" label={items.length} sx={{ ml: 'auto', bgcolor: 'var(--surface-2)', fontWeight: 600 }} />
     </Box>
+    {types && items.length > 0 && (
+      <TechTypeChips items={items} types={types} value={type} onChange={setType} color={color} sx={{ mb: 1.5 }} />
+    )}
     {items.length ? (
       <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
-        {items.map((item, i) => (
+        {shown.map((item, i) => (
           <Chip key={i} label={item}
             sx={{ height: 30, fontSize: 13.5, fontWeight: 500, color: 'var(--text)', bgcolor: `${color}1c`, border: `1px solid ${color}66` }} />
         ))}
@@ -106,7 +114,8 @@ const ChipSection = ({ icon, title, items, color = '#6366f1' }) => (
       <Typography variant="body2" color="text.secondary" sx={{ fontStyle: 'italic' }}>None found on the website</Typography>
     )}
   </Paper>
-);
+  );
+};
 
 // ---------- Full company page ----------
 
@@ -206,7 +215,7 @@ const CompanyProfile = ({ companyId, onBack, onReanalyze, reanalyzing }) => {
       <Grid container spacing={3} sx={{ mb: 3 }}>
         <Grid size={{ xs: 12, md: 6 }}><ChipSection icon={<ServiceIcon />} title="Services" items={d.services || []} color="#6366f1" /></Grid>
         <Grid size={{ xs: 12, md: 6 }}><ChipSection icon={<ProductIcon />} title="Products" items={(d.products || []).map(asText).filter(Boolean)} color="#8b5cf6" /></Grid>
-        <Grid size={{ xs: 12, md: 6 }}><ChipSection icon={<CodeIcon />} title="Technologies" items={d.tech_stack || []} color="#0ea5e9" /></Grid>
+        <Grid size={{ xs: 12, md: 6 }}><ChipSection icon={<CodeIcon />} title="Technologies & tools" items={(d.tech_stack || []).map(asText).filter(Boolean)} color="#0ea5e9" types={company.tech_types || {}} /></Grid>
         <Grid size={{ xs: 12, md: 6 }}><ChipSection icon={<FactoryIcon />} title="Industries they serve" items={(d.industry || []).map(asText).filter(Boolean)} color="#f59e0b" /></Grid>
         <Grid size={{ xs: 12 }}><ChipSection icon={<HandshakeIcon />} title="Clients" items={clients} color="#16a34a" /></Grid>
       </Grid>

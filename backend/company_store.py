@@ -210,7 +210,25 @@ def get_company(company_id: int) -> Optional[Dict]:
         row = session.get(AnalyzedCompany, company_id)
         if row is None:
             return None
-        return {**_summary(row), "data": row.data}
+        return {**_summary(row), "data": row.data, "tech_types": _tech_types_for(session, row.data or {})}
+
+
+def _tech_types_for(session: Session, data: Dict) -> Dict[str, str]:
+    """{technology name as saved: type}, using the groups and types the Dashboard saved.
+    Names not sorted yet get "Other" (they are sorted the next time the Dashboard opens)."""
+    from agents import ai_grouping
+
+    names = _names(data.get("tech_stack"))
+    if not names:
+        return {}
+    groups = {g.name_key: g.group_name for g in session.scalars(
+        select(NameGroup).where(NameGroup.kind == "technologies")).all()}
+    types = {t.name_key: t.tech_type for t in session.scalars(select(TechType)).all()}
+    out = {}
+    for n in names:
+        group = groups.get(ai_grouping.norm(n), n)
+        out[n] = types.get(ai_grouping.norm(group)) or types.get(ai_grouping.norm(n)) or ai_grouping.OTHER_TYPE
+    return out
 
 
 def delete_company(company_id: int) -> bool:
