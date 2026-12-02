@@ -12,6 +12,7 @@
   --text-2: #475569;
   --text-3: #64748b;
   --accent-soft: #eef2ff;   /* light purple tint behind icons and badges */
+  --link: #4338ca;          /* website links */
 
   /* Sidebar is dark in both modes */
   --sidebar: #1e1b4b;
@@ -37,6 +38,7 @@
     --text-2: #b9b6d0;
     --text-3: #8d8aa8;
     --accent-soft: rgba(129, 140, 248, 0.16);
+    --link: #a5b4fc;
     --sidebar: #0f0e22;
   }
 }
@@ -51,6 +53,7 @@
   --text-2: #b9b6d0;
   --text-3: #8d8aa8;
   --accent-soft: rgba(129, 140, 248, 0.16);
+  --link: #a5b4fc;
   --sidebar: #0f0e22;
 }
 

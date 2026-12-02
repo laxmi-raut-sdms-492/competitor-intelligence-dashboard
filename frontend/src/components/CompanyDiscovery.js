@@ -1,37 +1,58 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   Box, Typography, TextField, Button, Chip, Paper,
   Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
-  Checkbox, CircularProgress, Alert, Grid
+  Checkbox, CircularProgress, Alert, Grid, InputAdornment, Tooltip
 } from '@mui/material';
 import { motion } from 'framer-motion';
 import axios from 'axios';
 import { Search, Business, LocationOn } from '@mui/icons-material';
 import Pager, { pageSlice } from './common/Pager';
+import useKept from '../utils/keptState';
 
 const API_URL = 'http://localhost:8000/api';
 
+// Short address for the table: drop the country and "State 560029" parts at the end,
+// then keep the last two parts (area, city). The full address shows on hover.
+const COUNTRIES = /^(india|usa|us|united states( of america)?|uk|united kingdom|uae|united arab emirates|canada|australia|singapore|germany)$/i;
+const shortAddress = (address) => {
+  const parts = String(address || '').split(',').map(p => p.trim()).filter(Boolean);
+  while (parts.length > 2 && (COUNTRIES.test(parts[parts.length - 1]) || /\d{4,}/.test(parts[parts.length - 1]))) parts.pop();
+  return parts.slice(-2).join(', ');
+};
+
 const CompanyDiscovery = ({ onUrlsSelect }) => {
-  const [location, setLocation] = useState('');
-  const [companyType, setCompanyType] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [companies, setCompanies] = useState([]);
-  const [selectedUrls, setSelectedUrls] = useState([]);
-  const [error, setError] = useState(null);
-  const [message, setMessage] = useState('');
-  const [warnings, setWarnings] = useState([]);
+  // Kept while switching tabs (cleared by a page refresh), see utils/keptState
+  const [location, setLocation] = useKept('discovery.location', '');
+  const [companyType, setCompanyType] = useKept('discovery.companyType', '');
+  const [loading, setLoading] = useKept('discovery.loading', false);
+  const [companies, setCompanies] = useKept('discovery.companies', []);
+  const [selectedUrls, setSelectedUrls] = useKept('discovery.selectedUrls', []);
+  const [error, setError] = useKept('discovery.error', null);
+  const [message, setMessage] = useKept('discovery.message', '');
+  const [warnings, setWarnings] = useKept('discovery.warnings', []);
   // "Load more": the search is done once; more companies come from the same search
-  const [searchId, setSearchId] = useState(null);
-  const [hasMore, setHasMore] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [removedTotal, setRemovedTotal] = useState(0);
-  const [engineLabel, setEngineLabel] = useState('');
-  const [page, setPage] = useState(1);
-  const [perPage, setPerPage] = useState(10);
+  const [searchId, setSearchId] = useKept('discovery.searchId', null);
+  const [hasMore, setHasMore] = useKept('discovery.hasMore', false);
+  const [loadingMore, setLoadingMore] = useKept('discovery.loadingMore', false);
+  const [removedTotal, setRemovedTotal] = useKept('discovery.removedTotal', 0);
+  const [engineLabel, setEngineLabel] = useKept('discovery.engineLabel', '');
+  const [page, setPage] = useKept('discovery.page', 1);
+  const [perPage, setPerPage] = useKept('discovery.perPage', 10);
+  const [filter, setFilter] = useKept('discovery.filter', '');   // search box over the found companies
 
   const describe = (count, removed, engine) =>
     `Showing ${count} companies found using ${engine}` +
     (removed ? ` (${removed} unrelated ${removed === 1 ? 'business' : 'businesses'} removed by AI check)` : '');
+
+  // Clear button: empty the search boxes and the results (saved competitors are not touched)
+  const hasSomethingToClear = !!(location || companyType || companies.length || message || error || warnings.length);
+  const handleClear = () => {
+    setLocation(''); setCompanyType('');
+    setCompanies([]); setSelectedUrls([]); setFilter(''); setPage(1);
+    setMessage(''); setError(null); setWarnings([]);
+    setSearchId(null); setHasMore(false); setRemovedTotal(0); setEngineLabel('');
+  };
 
   const handleDiscover = async () => {
     if (!location.trim() || !companyType.trim()) {
@@ -44,6 +65,7 @@ const CompanyDiscovery = ({ onUrlsSelect }) => {
     setMessage('');
     setWarnings([]);
     setCompanies([]);
+    setFilter('');
     setSelectedUrls([]);
     setSearchId(null);
     setHasMore(false);
@@ -113,11 +135,22 @@ const CompanyDiscovery = ({ onUrlsSelect }) => {
     setLoadingMore(false);
   };
 
+  // Search box: match name, website, address or services. Ticked companies stay ticked when hidden.
+  const term = filter.trim().toLowerCase();
+  const visible = term
+    ? companies.filter(c => [c.name, c.website, c.location, c.category, ...(c.services || [])]
+        .some(v => (v || '').toLowerCase().includes(term)))
+    : companies;
+  const visibleUrls = visible.map(c => c.website);
+  const allVisibleSelected = visibleUrls.length > 0 && visibleUrls.every(u => selectedUrls.includes(u));
+  const someVisibleSelected = visibleUrls.some(u => selectedUrls.includes(u));
+
+  // Header tick box: select / deselect only the companies the search shows
   const handleSelectAll = () => {
-    if (selectedUrls.length === companies.length) {
-      setSelectedUrls([]);
+    if (allVisibleSelected) {
+      setSelectedUrls(prev => prev.filter(u => !visibleUrls.includes(u)));
     } else {
-      setSelectedUrls(companies.map(c => c.website));
+      setSelectedUrls(prev => [...new Set([...prev, ...visibleUrls])]);
     }
   };
 
@@ -143,7 +176,7 @@ const CompanyDiscovery = ({ onUrlsSelect }) => {
   const popularTypes = ['Software Development', 'Digital Marketing', 'AI Development', 'Web Development', 'Mobile App Development'];
   const popularLocations = ['Pune', 'Bangalore', 'Mumbai', 'Delhi', 'Hyderabad', 'Chennai', 'Baner, Pune'];
 
-  const paged = pageSlice(companies, page, perPage);
+  const paged = pageSlice(visible, page, perPage);
 
   return (
     <Paper sx={{ p: 3, mb: 3, borderRadius: 3, border: '1px solid var(--border)' }}>
@@ -177,7 +210,7 @@ const CompanyDiscovery = ({ onUrlsSelect }) => {
             }}
           />
         </Grid>
-        <Grid size={{ xs: 12, md: 2 }}>
+        <Grid size={{ xs: 12, md: 2 }} sx={{ position: 'relative' }}>
           <Button
             fullWidth
             variant="contained"
@@ -201,11 +234,21 @@ const CompanyDiscovery = ({ onUrlsSelect }) => {
               </Box>
             ) : 'Discover'}
           </Button>
+          {hasSomethingToClear && (
+            // Desktop: floats under Discover, beside the quick picks, so nothing below moves when it appears
+            <Button fullWidth variant="outlined" onClick={handleClear} disabled={loading}
+              sx={{ mt: 1, position: { md: 'absolute' }, top: { md: '100%' }, left: { md: 0 }, zIndex: 1,
+                bgcolor: 'var(--surface)', textTransform: 'none', fontWeight: 600, borderColor: 'var(--border)', color: 'var(--text-2)',
+                '&:hover': { borderColor: '#6366f1', color: '#6366f1', bgcolor: 'var(--accent-soft)' } }}>
+              Clear
+            </Button>
+          )}
         </Grid>
       </Grid>
 
       {/* Quick picks: one row for company types, one for cities. The chosen one is highlighted. */}
-      <Box sx={{ mt: 2.5, display: 'flex', flexDirection: 'column', gap: 1.25 }}>
+      {/* Right padding on desktop keeps the chips clear of the floating Clear button */}
+      <Box sx={{ mt: 2.5, display: 'flex', flexDirection: 'column', gap: 1.25, pr: { md: 'calc(100% / 6 + 8px)' } }}>
         {[
           { label: 'City', icon: <LocationOn sx={{ fontSize: 16 }} />, items: popularLocations, value: location, set: setLocation, color: '#0d9488' },
           { label: 'Company type', icon: <Business sx={{ fontSize: 16 }} />, items: popularTypes, value: companyType, set: setCompanyType, color: '#6366f1' },
@@ -259,14 +302,17 @@ const CompanyDiscovery = ({ onUrlsSelect }) => {
 
       {companies.length > 0 && (
         <Box sx={{ mt: 3}}>
-          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
+          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 2, flexWrap: 'wrap', mb: 2 }}>
             <Typography variant="subtitle2">
-              Found {companies.length} companies
+              {term ? `Showing ${visible.length} of ${companies.length} companies` : `Found ${companies.length} companies`}
             </Typography>
-            <Box sx={{ display: 'flex', gap: 1 }}>
-              <Button size="small" onClick={handleSelectAll}>
-                {selectedUrls.length === companies.length ? 'Deselect All' : 'Select All'}
-              </Button>
+            <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
+              <TextField
+                size="small" placeholder="Search name, website, address, services"
+                value={filter} onChange={(e) => { setFilter(e.target.value); setPage(1); }}
+                sx={{ minWidth: 280 }}
+                slotProps={{ input: { startAdornment: <InputAdornment position="start"><Search fontSize="small" /></InputAdornment> } }}
+              />
               <Button
                 variant="contained"
                 size="small"
@@ -296,8 +342,8 @@ const CompanyDiscovery = ({ onUrlsSelect }) => {
                 <TableRow>
                   <TableCell padding="checkbox">
                     <Checkbox
-                      checked={selectedUrls.length === companies.length}
-                      indeterminate={selectedUrls.length > 0 && selectedUrls.length < companies.length}
+                      checked={allVisibleSelected}
+                      indeterminate={someVisibleSelected && !allVisibleSelected}
                       onChange={handleSelectAll}
                     />
                   </TableCell>
@@ -310,6 +356,13 @@ const CompanyDiscovery = ({ onUrlsSelect }) => {
                 </TableRow>
               </TableHead>
               <TableBody>
+                {visible.length === 0 && (
+                  <TableRow>
+                    <TableCell colSpan={7} sx={{ textAlign: 'center', py: 3, color: 'text.secondary' }}>
+                      No companies match “{filter}”
+                    </TableCell>
+                  </TableRow>
+                )}
                 {paged.items.map((company, i) => {
                   const index = (paged.page - 1) * perPage + i;
                   return (
@@ -352,12 +405,18 @@ const CompanyDiscovery = ({ onUrlsSelect }) => {
                         href={company.website}
                         target="_blank"
                         rel="noopener noreferrer"
-                        style={{ color: '#0d0d9e', textDecoration: 'none' }}
+                        style={{ color: 'var(--link)', textDecoration: 'none', wordBreak: 'break-all' }}
                       >
                         {company.website}
                       </a>
                     </TableCell>
-                    <TableCell sx={{ fontSize: '12px', maxWidth: 220 }}>{company.location || '—'}</TableCell>
+                    <TableCell sx={{ fontSize: '12px', maxWidth: 220 }}>
+                      {company.location ? (
+                        <Tooltip title={company.location} placement="top" arrow>
+                          <span style={{ cursor: 'help' }}>{shortAddress(company.location)}</span>
+                        </Tooltip>
+                      ) : '—'}
+                    </TableCell>
                     <TableCell>
                       {company.services && company.services.length > 0 ? (
                         <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
@@ -390,7 +449,7 @@ const CompanyDiscovery = ({ onUrlsSelect }) => {
               </TableBody>
             </Table>
           </TableContainer>
-          <Pager total={companies.length} page={paged.page} perPage={perPage}
+          <Pager total={visible.length} page={paged.page} perPage={perPage}
             options={[10, 25, 50]} onPage={setPage} onPerPage={(n) => { setPerPage(n); setPage(1); }} />
           {hasMore && (
             <Box sx={{ display: 'flex', justifyContent: 'center', mt: 2 }}>

@@ -56,6 +56,15 @@ class NameGroup(Base):
     by_ai: Mapped[bool] = mapped_column(default=True)
 
 
+class TechType(Base):
+    """Dashboard: the type of a technology group (Tech area, Language & framework, ...), decided once by AI."""
+    __tablename__ = "tech_types"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name_key: Mapped[str] = mapped_column(String(300), unique=True)   # lower-cased group name
+    tech_type: Mapped[str] = mapped_column(String(40))
+
+
 class CompanySnapshot(Base):
     """Dashboard trend line: the technologies a company used on one day. A row is added
     each time the company is analysed (one per company per day), so changes can be seen."""
@@ -370,7 +379,24 @@ def dashboard_data() -> Dict:
             for h in c["history"]:
                 h["technologies"] = to_groups("technologies", h["technologies"])
 
-    return {"companies": companies, "grouped_by_ai": missing == 0, "ai_used_now": ai_used}
+        # Type of each technology group (for the chart filter). New groups -> AI in batches,
+        # else "Other" (not saved, so the AI can try again next time).
+        types = {t.name_key: t.tech_type for t in session.scalars(select(TechType)).all()}
+        tech_names = list(dict.fromkeys(t for c in companies for t in c["technologies"]))
+        untyped = [t for t in tech_names if ai_grouping.norm(t) not in types]
+        for start in range(0, len(untyped), 150):
+            for name, tech_type in ai_grouping.ask_ai_for_types(untyped[start:start + 150]).items():
+                key = ai_grouping.norm(name)[:300]
+                if key not in types:
+                    session.add(TechType(name_key=key, tech_type=tech_type))
+                    types[key] = tech_type
+                    ai_used = True
+        if untyped:
+            session.commit()
+        tech_types = {t: types.get(ai_grouping.norm(t), ai_grouping.OTHER_TYPE) for t in tech_names}
+
+    return {"companies": companies, "tech_types": tech_types,
+            "grouped_by_ai": missing == 0, "ai_used_now": ai_used}
 
 
 # ---------- Saved comparisons (Compare page) ----------

@@ -5,6 +5,7 @@
 // No comparison happens here; that is the Compare tab's job.
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
+import useKept from '../../utils/keptState';
 import {
   Alert, Avatar, Box, Button, Chip, CircularProgress, FormControl, Grid, IconButton, InputAdornment,
   InputLabel, LinearProgress, Link, MenuItem, Paper, Select, Table, TableBody, TableCell, TableContainer,
@@ -506,9 +507,10 @@ const CompanyBrowser = ({ companies, onOpen, onDelete }) => {
 // onlyIds: company ids sent from the Dashboard (its filters); null = show every company
 // scrollToList: opened from the Dashboard's Competitors card, so jump down to the list
 const Companies = ({ onlyIds = null, scrollToList = false, onShowAll }) => {
-  const [urls, setUrls] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [message, setMessage] = useState(null);          // {severity, text}
+  // Kept while switching tabs (cleared by a page refresh), see utils/keptState
+  const [urls, setUrls] = useKept('companies.urls', '');
+  const [loading, setLoading] = useKept('companies.loading', false);
+  const [message, setMessage] = useKept('companies.message', null);   // {severity, text}
   const [companies, setCompanies] = useState([]);
   const [listError, setListError] = useState(null);
   const [listLoading, setListLoading] = useState(true);

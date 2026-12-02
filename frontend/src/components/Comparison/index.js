@@ -353,14 +353,17 @@ const Comparison = () => {
         
         </Box>
         
-        <Grid container spacing={3} alignItems="center">
+        <Grid container spacing={3} alignItems="flex-start">
           <Grid size={{ xs: 12, md: 5 }}>
+            {/* Same 3-line height as the competitor box; still one URL (line breaks are dropped) */}
             <TextField
               fullWidth
+              multiline
+              rows={3}
               label="Your Company URL"
               placeholder="https://www.yourcompany.com"
               value={targetUrl}
-              onChange={(e) => setTargetUrl(e.target.value)}
+              onChange={(e) => setTargetUrl(e.target.value.replace(/[\r\n]+/g, ''))}
               sx={{
                 '& .MuiOutlinedInput-root': {
                   borderRadius: 3,
@@ -377,7 +380,7 @@ const Comparison = () => {
                 }
               }}
               InputProps={{
-                startAdornment: <BusinessIcon sx={{ color: '#6366f1', mr: 1 }} />
+                startAdornment: <BusinessIcon sx={{ color: '#6366f1', mr: 1, alignSelf: 'flex-start' }} />
               }}
             />
           </Grid>
@@ -406,7 +409,7 @@ const Comparison = () => {
                 }
               }}
               InputProps={{
-                startAdornment: <PeopleIcon sx={{ color: '#6366f1', mr: 1, mt: 1 }} />
+                startAdornment: <PeopleIcon sx={{ color: '#6366f1', mr: 1, alignSelf: 'flex-start' }} />
               }}
             />
           </Grid>
@@ -427,13 +430,14 @@ const Comparison = () => {
                   background: 'linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%)'
                 },
                 transition: 'all 0.3s ease',
-                px: 2
+                px: 2,
+                textTransform: 'none'
               }}
             >
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, whiteSpace: 'nowrap' }}>
                 <PlayArrowIcon sx={{ fontSize: 20 }} />
-                <Typography variant="body2" sx={{ fontWeight: 700, letterSpacing: 0.5 }}>
-                  Run Analysis
+                <Typography variant="body2" sx={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
+                  Run analysis
                 </Typography>
               </Box>
             </Button>

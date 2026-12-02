@@ -32,6 +32,21 @@ EXISTING groups: {existing}
 NEW names: {new}
 """
 
+# Technology types for the Dashboard filter ("Other" = not sorted yet, tried again later)
+TECH_TYPES = ("Tech area", "Language & framework", "Platform & service", "Software tool", "Hardware")
+OTHER_TYPE = "Other"
+
+TYPE_PROMPT = """Sort each technology name into exactly one type:
+- "Tech area": a broad field, not one product (e.g. AI, Cloud, 5G, IoT, Machine Learning, Blockchain, Cybersecurity)
+- "Language & framework": programming languages, frameworks, libraries (e.g. Python, Java, React, Angular, Node.js, Django)
+- "Platform & service": platforms, CMS, cloud providers, databases, e-commerce, CRM (e.g. WordPress, AWS, Azure, Shopify, Salesforce, MySQL)
+- "Software tool": apps and tools people use (e.g. ChatGPT, Figma, Jira, Google Analytics, Photoshop)
+- "Hardware": chips, devices, physical equipment (e.g. Arm Cortex, AWS Graviton, Raspberry Pi, Sensors)
+
+Return JSON only: {{"name": "type"}} using exactly those type names.
+Names: {names}
+"""
+
 _FILLER = re.compile(
     r"\b(services?|solutions?|company|agency|consulting|in [a-z]+|pune|india|mumbai|bangalore|delhi)\b", re.I
 )
@@ -49,6 +64,25 @@ def simple_group(name: str) -> str:
     if not text:
         text = str(name).strip()
     return text if any(c.isupper() for c in text[1:]) else text.title()
+
+
+def ask_ai_for_types(names: List[str]) -> Dict[str, str]:
+    """One AI request: {technology group name: type}. Only valid types are kept (may be partial or empty)."""
+    if not llm_client.available() or not names:
+        return {}
+    answer = llm_client.ask_ai(TYPE_PROMPT.format(names=json.dumps(names, ensure_ascii=False)),
+                               max_output_tokens=4000, timeout=60)
+    if not isinstance(answer, dict):
+        return {}
+    wanted = {norm(n): n for n in names}
+    valid = {norm(t): t for t in TECH_TYPES}
+    out = {}
+    for raw, kind in answer.items():
+        original = wanted.get(norm(raw))
+        tech_type = valid.get(norm(kind)) if isinstance(kind, str) else None
+        if original and tech_type:
+            out[original] = tech_type
+    return out
 
 
 def ask_ai_for_groups(new: Dict[str, List[str]], existing: Dict[str, List[str]]) -> Dict[str, Dict[str, str]]:

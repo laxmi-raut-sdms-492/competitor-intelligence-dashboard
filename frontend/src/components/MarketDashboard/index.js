@@ -48,6 +48,37 @@ const ERAS = [
   { label: '2018 and later', test: y => y >= 2018 },
 ];
 
+// Technology types (sorted by AI on the backend); chip labels for the filters
+const TECH_TYPES = [
+  ['Tech area', 'Tech areas'],
+  ['Language & framework', 'Languages & frameworks'],
+  ['Platform & service', 'Platforms'],
+  ['Software tool', 'Tools'],
+  ['Hardware', 'Hardware'],
+  ['Other', 'Not sorted yet'],
+];
+
+// Filter chips: All + each type that has at least one item (with its count)
+const TypeChips = ({ items, types, value, onChange, color }) => {
+  const counts = {};
+  items.forEach(i => { const t = types[i.name] || 'Other'; counts[t] = (counts[t] || 0) + 1; });
+  const options = [['All', 'All', items.length], ...TECH_TYPES.filter(([k]) => counts[k]).map(([k, l]) => [k, l, counts[k]])];
+  return (
+    <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', mb: 2 }}>
+      {options.map(([key, label, n]) => {
+        const on = value === key;
+        return (
+          <Chip key={key} size="small" clickable onClick={() => onChange(key)} label={`${label} (${n})`}
+            sx={{ fontWeight: 600, bgcolor: on ? color : 'var(--surface-2)', color: on ? '#fff' : TEXT,
+              border: `1px solid ${on ? color : 'var(--border)'}`, '&:hover': { bgcolor: on ? color : 'var(--accent-soft)' } }} />
+        );
+      })}
+    </Box>
+  );
+};
+
+const byType = (items, types, type) => (type === 'All' ? items : items.filter(i => (types[i.name] || 'Other') === type));
+
 const card = { p: 3, borderRadius: 3, border: '1px solid var(--border)', bgcolor: 'var(--surface)', height: '100%' };
 
 // Count how many companies have each group; keep which companies, for the tooltip
@@ -311,11 +342,13 @@ const StatTile = ({ icon, label, value, color, onClick }) => (
 );
 
 // Popup behind a stat tile: every item with how many companies have it, and which ones
-const ListPopup = ({ open, onClose, title, items, color, searchable }) => {
+const ListPopup = ({ open, onClose, title, items, color, searchable, types }) => {
   const [q, setQ] = useState('');
-  useEffect(() => { if (open) setQ(''); }, [open]);
+  const [type, setType] = useState('All');
+  useEffect(() => { if (open) { setQ(''); setType('All'); } }, [open]);
   const term = q.trim().toLowerCase();
-  const rows = term ? items.filter(i => i.name.toLowerCase().includes(term)) : items;
+  const typed = types ? byType(items, types, type) : items;
+  const rows = term ? typed.filter(i => i.name.toLowerCase().includes(term)) : typed;
   return (
     <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm" scroll="paper"
       slotProps={{ paper: { sx: { borderRadius: 3, bgcolor: 'var(--surface)' } } }}>
@@ -332,13 +365,28 @@ const ListPopup = ({ open, onClose, title, items, color, searchable }) => {
           />
         </Box>
       )}
+      {types && (
+        <Box sx={{ px: 3, mb: -0.5 }}>
+          <TypeChips items={items} types={types} value={type} onChange={setType} color={color} />
+        </Box>
+      )}
       <DialogContent dividers sx={{ p: 0 }}>
         {rows.length === 0 ? (
-          <Typography variant="body2" sx={{ color: TEXT_2, p: 3, textAlign: 'center' }}>Nothing matches “{q}”.</Typography>
+          <Typography variant="body2" sx={{ color: TEXT_2, p: 3, textAlign: 'center' }}>
+            {term ? `Nothing matches “${q}”.` : 'Nothing of this type.'}
+          </Typography>
         ) : rows.map(r => (
           <Box key={r.name} sx={{ px: 3, py: 1.5, borderBottom: '1px solid var(--border)', '&:last-of-type': { borderBottom: 0 } }}>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-              <Typography variant="body2" sx={{ fontWeight: 700, color: TEXT, flex: 1 }}>{r.name}</Typography>
+              <Typography variant="body2" sx={{ fontWeight: 700, color: TEXT, flex: 1 }}>
+                {r.name}
+                {types && (
+                  <Typography component="span" variant="caption"
+                    sx={{ ml: 1, px: 0.75, py: 0.25, borderRadius: 1, bgcolor: 'var(--surface-2)', border: '1px solid var(--border)', color: TEXT_2, fontWeight: 600 }}>
+                    {(TECH_TYPES.find(([k]) => k === (types[r.name] || 'Other')) || [])[1]}
+                  </Typography>
+                )}
+              </Typography>
               <Typography variant="caption" sx={{ color, fontWeight: 700, whiteSpace: 'nowrap' }}>
                 {r.count} {r.count === 1 ? 'company' : 'companies'}
               </Typography>
@@ -374,6 +422,7 @@ const MultiSelect = ({ label, options, value, onChange }) => (
 const MarketDashboard = ({ onOpenCompetitors }) => {
   const [data, setData] = useState(null);
   const [popup, setPopup] = useState(null);     // 'locations' | 'services' | 'technologies'
+  const [techType, setTechType] = useState('All'); // filter on the technologies chart
   const [error, setError] = useState(null);
   const [cities, setCities] = useState([]);
   const [sizes, setSizes] = useState([]);
@@ -409,6 +458,12 @@ const MarketDashboard = ({ onOpenCompetitors }) => {
 
   const services = useMemo(() => countBy(shown, 'services'), [shown]);
   const technologies = useMemo(() => countBy(shown, 'technologies'), [shown]);
+  const techTypes = useMemo(() => data?.tech_types || {}, [data]);
+  const techShown = useMemo(() => byType(technologies, techTypes, techType), [technologies, techTypes, techType]);
+  // The picked type has nothing left after the filters changed: go back to All
+  useEffect(() => {
+    if (techType !== 'All' && !techShown.length) setTechType('All');
+  }, [techType, techShown.length]);
   const industries = useMemo(() => countBy(shown, 'industries'), [shown]);
   const locations = useMemo(() => countBy(shown.map(c => ({ name: c.name, cities: c.city ? [c.city] : [] })), 'cities'), [shown]);
   const filtered = cities.length || sizes.length || picked.length;
@@ -470,12 +525,12 @@ const MarketDashboard = ({ onOpenCompetitors }) => {
         <Grid size={{ xs: 6, md: 3 }}><StatTile icon={<BusinessIcon />} label="Competitors" value={shown.length} color="#6366f1" onClick={openCompetitors} /></Grid>
         <Grid size={{ xs: 6, md: 3 }}><StatTile icon={<LocationIcon />} label="Locations" value={shownCities} color={tileColors.locations} onClick={() => setPopup('locations')} /></Grid>
         <Grid size={{ xs: 6, md: 3 }}><StatTile icon={<ServiceIcon />} label="Different services" value={services.length} color={tileColors.services} onClick={() => setPopup('services')} /></Grid>
-        <Grid size={{ xs: 6, md: 3 }}><StatTile icon={<CodeIcon />} label="Technologies" value={technologies.length} color={tileColors.technologies} onClick={() => setPopup('technologies')} /></Grid>
+        <Grid size={{ xs: 6, md: 3 }}><StatTile icon={<CodeIcon />} label="Technologies & tools" value={technologies.length} color={tileColors.technologies} onClick={() => setPopup('technologies')} /></Grid>
       </Grid>
 
       <ListPopup open={popup === 'locations'} onClose={() => setPopup(null)} title="Locations" items={locations} color={tileColors.locations} />
       <ListPopup open={popup === 'services'} onClose={() => setPopup(null)} title="Services" items={services} color={tileColors.services} searchable />
-      <ListPopup open={popup === 'technologies'} onClose={() => setPopup(null)} title="Technologies" items={technologies} color={tileColors.technologies} searchable />
+      <ListPopup open={popup === 'technologies'} onClose={() => setPopup(null)} title="Technologies & tools" items={technologies} color={tileColors.technologies} searchable types={techTypes} />
 
       {/* Filters: one row above the charts */}
       <Paper elevation={0} sx={{ ...card, height: 'auto', p: 2, mb: 3 }}>
@@ -554,8 +609,9 @@ const MarketDashboard = ({ onOpenCompetitors }) => {
           </ChartCard>
         </Grid>
         <Grid size={{ xs: 12, md: 6 }}>
-          <ChartCard title="Most used technologies" subtitle={`Top ${TOP_N} tools and platforms`}>
-            <TopBars data={technologies} color={colors.technologies} />
+          <ChartCard title="Most used technologies & tools" subtitle={`Top ${TOP_N} ${techType === 'All' ? 'of every type' : (TECH_TYPES.find(([k]) => k === techType) || [])[1]?.toLowerCase()}`}>
+            <TypeChips items={technologies} types={techTypes} value={techType} onChange={setTechType} color={colors.technologies} />
+            <TopBars data={techShown} color={colors.technologies} />
           </ChartCard>
         </Grid>
         <Grid size={{ xs: 12 }}>
