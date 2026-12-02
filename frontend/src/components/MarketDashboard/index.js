@@ -6,12 +6,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import {
-  Alert, Autocomplete, Box, Button, Checkbox, Chip, CircularProgress, FormControl, Grid, InputLabel,
-  ListItemText, MenuItem, OutlinedInput, Paper, Select, TextField, Typography, useTheme
+  Alert, Autocomplete, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogContent, DialogTitle, FormControl, Grid,
+  IconButton, InputAdornment, InputLabel, ListItemText, MenuItem, OutlinedInput, Paper, Select, TextField, Typography, useTheme
 } from '@mui/material';
 import {
   FilterAltOff as ClearIcon, AutoAwesome as AutoAwesomeIcon, Business as BusinessIcon, LocationOn as LocationIcon,
-  SettingsApplications as ServiceIcon, Code as CodeIcon
+  SettingsApplications as ServiceIcon, Code as CodeIcon, Close as CloseIcon, Search as SearchIcon
 } from '@mui/icons-material';
 import { SIZE_ORDER, sizeColor } from '../../utils/sizeColors';
 import {
@@ -289,9 +289,15 @@ const SizeDonut = ({ companies }) => {
   );
 };
 
-// Colourful number tiles at the top
-const StatTile = ({ icon, label, value, color }) => (
-  <Paper elevation={0} sx={{ ...card, p: 2.5, display: 'flex', alignItems: 'center', gap: 2, position: 'relative', overflow: 'hidden' }}>
+// Colourful number tiles at the top; clicking one opens its list (or the Competitors tab)
+const StatTile = ({ icon, label, value, color, onClick }) => (
+  <Paper
+    elevation={0} role="button" tabIndex={0} onClick={onClick}
+    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(); } }}
+    sx={{ ...card, p: 2.5, display: 'flex', alignItems: 'center', gap: 2, position: 'relative', overflow: 'hidden',
+      cursor: 'pointer', transition: 'transform 0.15s, box-shadow 0.15s',
+      '&:hover': { transform: 'translateY(-2px)', boxShadow: '0 6px 18px rgba(15,23,42,0.08)' },
+      '&:focus-visible': { outline: `2px solid ${color}`, outlineOffset: 2 } }}>
     <Box sx={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 4, bgcolor: color }} />
     <Box sx={{ width: 48, height: 48, borderRadius: 2.5, display: 'flex', alignItems: 'center', justifyContent: 'center',
       bgcolor: `${color}1f`, color }}>
@@ -303,6 +309,47 @@ const StatTile = ({ icon, label, value, color }) => (
     </Box>
   </Paper>
 );
+
+// Popup behind a stat tile: every item with how many companies have it, and which ones
+const ListPopup = ({ open, onClose, title, items, color, searchable }) => {
+  const [q, setQ] = useState('');
+  useEffect(() => { if (open) setQ(''); }, [open]);
+  const term = q.trim().toLowerCase();
+  const rows = term ? items.filter(i => i.name.toLowerCase().includes(term)) : items;
+  return (
+    <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm" scroll="paper"
+      slotProps={{ paper: { sx: { borderRadius: 3, bgcolor: 'var(--surface)' } } }}>
+      <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1, pr: 1, fontWeight: 700, color: TEXT }}>
+        {title}
+        <Chip size="small" label={items.length} sx={{ bgcolor: `${color}1f`, color, fontWeight: 700 }} />
+        <IconButton onClick={onClose} aria-label="Close" sx={{ ml: 'auto' }}><CloseIcon /></IconButton>
+      </DialogTitle>
+      {searchable && (
+        <Box sx={{ px: 3, pb: 1.5 }}>
+          <TextField
+            size="small" fullWidth autoFocus placeholder="Search" value={q} onChange={(e) => setQ(e.target.value)}
+            slotProps={{ input: { startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> } }}
+          />
+        </Box>
+      )}
+      <DialogContent dividers sx={{ p: 0 }}>
+        {rows.length === 0 ? (
+          <Typography variant="body2" sx={{ color: TEXT_2, p: 3, textAlign: 'center' }}>Nothing matches “{q}”.</Typography>
+        ) : rows.map(r => (
+          <Box key={r.name} sx={{ px: 3, py: 1.5, borderBottom: '1px solid var(--border)', '&:last-of-type': { borderBottom: 0 } }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+              <Typography variant="body2" sx={{ fontWeight: 700, color: TEXT, flex: 1 }}>{r.name}</Typography>
+              <Typography variant="caption" sx={{ color, fontWeight: 700, whiteSpace: 'nowrap' }}>
+                {r.count} {r.count === 1 ? 'company' : 'companies'}
+              </Typography>
+            </Box>
+            <Typography variant="caption" sx={{ color: TEXT_2 }}>{r.who.join(', ')}</Typography>
+          </Box>
+        ))}
+      </DialogContent>
+    </Dialog>
+  );
+};
 
 const MultiSelect = ({ label, options, value, onChange }) => (
   <FormControl size="small" sx={{ minWidth: 180 }}>
@@ -324,8 +371,9 @@ const MultiSelect = ({ label, options, value, onChange }) => (
   </FormControl>
 );
 
-const MarketDashboard = () => {
+const MarketDashboard = ({ onOpenCompetitors }) => {
   const [data, setData] = useState(null);
+  const [popup, setPopup] = useState(null);     // 'locations' | 'services' | 'technologies'
   const [error, setError] = useState(null);
   const [cities, setCities] = useState([]);
   const [sizes, setSizes] = useState([]);
@@ -362,10 +410,18 @@ const MarketDashboard = () => {
   const services = useMemo(() => countBy(shown, 'services'), [shown]);
   const technologies = useMemo(() => countBy(shown, 'technologies'), [shown]);
   const industries = useMemo(() => countBy(shown, 'industries'), [shown]);
+  const locations = useMemo(() => countBy(shown.map(c => ({ name: c.name, cities: c.city ? [c.city] : [] })), 'cities'), [shown]);
   const filtered = cities.length || sizes.length || picked.length;
   const mode = useTheme().palette.mode;
   const colors = CHART_COLOR[mode];
-  const shownCities = new Set(shown.map(c => c.city).filter(Boolean)).size;
+  const tileColors = {
+    locations: mode === 'dark' ? '#0d9488' : '#14b8a6',
+    services: mode === 'dark' ? '#d97706' : '#f59e0b',
+    technologies: '#e11d48',
+  };
+  const shownCities = locations.length;
+  // Competitors tile: open that tab limited to the companies shown here (all of them = no limit)
+  const openCompetitors = () => onOpenCompetitors?.(shown.length === all.length ? null : shown.map(c => c.id));
   const now = new Date();
   const weekday = now.toLocaleDateString('en-IN', { weekday: 'long' });
   const monthYear = now.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
@@ -411,11 +467,15 @@ const MarketDashboard = () => {
 
       {/* Stat tiles (follow the filters) */}
       <Grid container spacing={2} sx={{ mb: 3 }}>
-        <Grid size={{ xs: 6, md: 3 }}><StatTile icon={<BusinessIcon />} label="Competitors" value={shown.length} color="#6366f1" /></Grid>
-        <Grid size={{ xs: 6, md: 3 }}><StatTile icon={<LocationIcon />} label="Locations" value={shownCities} color={mode === 'dark' ? '#0d9488' : '#14b8a6'} /></Grid>
-        <Grid size={{ xs: 6, md: 3 }}><StatTile icon={<ServiceIcon />} label="Different services" value={services.length} color={mode === 'dark' ? '#d97706' : '#f59e0b'} /></Grid>
-        <Grid size={{ xs: 6, md: 3 }}><StatTile icon={<CodeIcon />} label="Technologies" value={technologies.length} color="#e11d48" /></Grid>
+        <Grid size={{ xs: 6, md: 3 }}><StatTile icon={<BusinessIcon />} label="Competitors" value={shown.length} color="#6366f1" onClick={openCompetitors} /></Grid>
+        <Grid size={{ xs: 6, md: 3 }}><StatTile icon={<LocationIcon />} label="Locations" value={shownCities} color={tileColors.locations} onClick={() => setPopup('locations')} /></Grid>
+        <Grid size={{ xs: 6, md: 3 }}><StatTile icon={<ServiceIcon />} label="Different services" value={services.length} color={tileColors.services} onClick={() => setPopup('services')} /></Grid>
+        <Grid size={{ xs: 6, md: 3 }}><StatTile icon={<CodeIcon />} label="Technologies" value={technologies.length} color={tileColors.technologies} onClick={() => setPopup('technologies')} /></Grid>
       </Grid>
+
+      <ListPopup open={popup === 'locations'} onClose={() => setPopup(null)} title="Locations" items={locations} color={tileColors.locations} />
+      <ListPopup open={popup === 'services'} onClose={() => setPopup(null)} title="Services" items={services} color={tileColors.services} searchable />
+      <ListPopup open={popup === 'technologies'} onClose={() => setPopup(null)} title="Technologies" items={technologies} color={tileColors.technologies} searchable />
 
       {/* Filters: one row above the charts */}
       <Paper elevation={0} sx={{ ...card, height: 'auto', p: 2, mb: 3 }}>

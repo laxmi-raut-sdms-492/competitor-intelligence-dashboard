@@ -99,6 +99,8 @@ function App() {
   const [result, setResult] = useState(null);
   const [reports, setReports] = useState([]);
   const [activeTab, setActiveTab] = useState('market');
+  // Opened from the Dashboard's Competitors card: { ids } (ids null = all companies); null = opened normally
+  const [fromDashboard, setFromDashboard] = useState(null);
   const [mode, setMode] = useState(initialMode);
   const theme = useMemo(() => makeTheme(mode), [mode]);
   useEffect(() => { document.documentElement.dataset.theme = mode; }, [mode]);
@@ -232,7 +234,7 @@ function App() {
                   key={tab}
                   whileHover={{ x: 4 }}
                   whileTap={{ scale: 0.98 }}
-                  onClick={() => setActiveTab(tab)}
+                  onClick={() => { setActiveTab(tab); setFromDashboard(null); }}
                   style={{
                     width: '100%',
                     padding: '10px 16px',
@@ -323,7 +325,7 @@ function App() {
                   exit={{ opacity: 0, y: -10 }}
                   transition={{ duration: 0.3 }}
                 >
-                  <MarketDashboard />
+                  <MarketDashboard onOpenCompetitors={(ids) => { setFromDashboard({ ids }); setActiveTab('companies'); }} />
                 </motion.div>
               )}
 
@@ -335,7 +337,7 @@ function App() {
                   exit={{ opacity: 0, y: -10 }}
                   transition={{ duration: 0.3 }}
                 >
-                  <Companies />
+                  <Companies onlyIds={fromDashboard?.ids || null} scrollToList={!!fromDashboard} onShowAll={() => setFromDashboard({ ids: null })} />
                 </motion.div>
               )}
 

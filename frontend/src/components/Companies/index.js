@@ -503,7 +503,9 @@ const CompanyBrowser = ({ companies, onOpen, onDelete }) => {
 
 // ---------- The tab ----------
 
-const Companies = () => {
+// onlyIds: company ids sent from the Dashboard (its filters); null = show every company
+// scrollToList: opened from the Dashboard's Competitors card, so jump down to the list
+const Companies = ({ onlyIds = null, scrollToList = false, onShowAll }) => {
   const [urls, setUrls] = useState('');
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState(null);          // {severity, text}
@@ -525,6 +527,16 @@ const Companies = () => {
   }, []);
 
   useEffect(() => { loadCompanies(); }, [loadCompanies]);
+
+  const listed = useMemo(
+    () => (onlyIds ? companies.filter(c => onlyIds.includes(c.id)) : companies),
+    [companies, onlyIds]
+  );
+  // Coming from the Dashboard: jump down to the list once it has loaded (only once, not on "Show all")
+  useEffect(() => {
+    if (scrollToList && !listLoading) document.getElementById('analyzed-competitors')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [listLoading]);
 
   // force = read the website again even if it was analyzed in the last 7 days (Re-analyze)
   const analyze = async (urlText, force = false) => {
@@ -614,11 +626,20 @@ const Companies = () => {
       {message && <Alert severity={message.severity} onClose={() => setMessage(null)} sx={{ mb: 3, borderRadius: 3 }}>{message.text}</Alert>}
 
       {/* 2. Saved companies */}
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
+      <Box id="analyzed-competitors" sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2, scrollMarginTop: 16 }}>
         <Typography variant="h6" sx={{ fontWeight: 700 }}>Analyzed competitors</Typography>
         <Chip size="small" label={companies.length} sx={{ bgcolor: 'var(--accent-soft)', color: '#6366f1', fontWeight: 700 }} />
         <Typography variant="body2" color="text.secondary" sx={{ ml: 1 }}>Click a company to see everything about it</Typography>
       </Box>
+
+      {onlyIds && !listLoading && !listError && (
+        <Alert
+          severity="info" sx={{ mb: 2, borderRadius: 3 }}
+          action={<Button color="inherit" size="small" onClick={onShowAll} sx={{ textTransform: 'none', fontWeight: 600 }}>Show all</Button>}
+        >
+          Showing {listed.length} {listed.length === 1 ? 'company' : 'companies'} from your Dashboard filters.
+        </Alert>
+      )}
 
       {listLoading ? (
         <Box sx={{ textAlign: 'center', py: 4 }}><CircularProgress size={28} /></Box>
@@ -631,7 +652,7 @@ const Companies = () => {
           <Typography variant="body2" color="text.secondary">Search or paste website URLs above, then click Analyze.</Typography>
         </Paper>
       ) : (
-        <CompanyBrowser companies={companies} onOpen={setOpenId} onDelete={handleDelete} />
+        <CompanyBrowser companies={listed} onOpen={setOpenId} onDelete={handleDelete} />
       )}
     </Box>
   );
