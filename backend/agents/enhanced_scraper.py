@@ -11,7 +11,7 @@ import requests
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin, urlparse
 from .base_agent import BaseAgent
-from .site_crawler import SiteCrawler, JUNK_LINK_TEXT
+from .site_crawler import SiteCrawler, JUNK_LINK_TEXT, report_progress
 from .google_company_info import lookup_company_info, find_founders
 from . import ai_reader
 from concurrent.futures import ThreadPoolExecutor
@@ -126,14 +126,18 @@ class EnhancedScraperAgent(BaseAgent):
 
     def _scrape_one_safe(self, url: str) -> Dict:
         try:
-            return {"url": url, "data": self._scrape_company(url), "status": "success"}
+            result = {"url": url, "data": self._scrape_company(url), "status": "success"}
+            report_progress(url, stage="done")
+            return result
         except Exception as e:
             self.log(f"Error: {str(e)}")
+            report_progress(url, stage="failed")
             return {"url": url, "error": str(e), "status": "failed"}
 
     def _scrape_company(self, url: str) -> Dict:
         """Read the important pages of the website (see site_crawler.py) and extract company data."""
-        pages = SiteCrawler(url, log=self.log).crawl()
+        crawler = SiteCrawler(url, log=self.log)
+        pages = crawler.crawl()
         if not pages:
             raise Exception("Could not open the website")
 
@@ -192,6 +196,7 @@ class EnhancedScraperAgent(BaseAgent):
         size_text = " ".join([main_text] + [p['text'] for p in of_kind('careers', 'team')])
         # Google (founded, size, founder, HQ, type) and Wikidata are looked up at the same time
         city = self._company_city(pages)
+        report_progress(url, stage="ai")   # loading screens: pages read, now the AI and Google lookups
         # AI reading of the pages runs alongside (Gemini, else Gemma, else none: see ai_reader.py)
         with ThreadPoolExecutor(max_workers=3) as pool:
             google_job = pool.submit(lookup_company_info, company_name, home['url'], city)
@@ -227,7 +232,12 @@ class EnhancedScraperAgent(BaseAgent):
         # Founder / CEO: named on the company's own About/Team pages first, then Google.
         # Testimonials are removed first: they are signed by clients ("Jane Doe, Founder of X").
         people_text = [self._text_without_quotes(p['soup']) for p in about_pages + team_pages]
-        founders = find_founders(people_text, company_name) or ai.get("founders") or google.get("founders", [])
+        # The AI's founders count only when the site says so next to the name ("Founder", "CEO"...):
+        # a name in a client review ("Yogesh and his team...") is not proof
+        ai_founders = self._named_with_role(ai.get("founders") or [],
+                                            people_text + [self._text_without_quotes(home['soup'])])
+        founders = find_founders(people_text, company_name) or ai_founders or google.get("founders", [])
+        founders = self._full_names(founders, google.get("founders", []))
         headquarters = google.get("headquarters") or city
         business_type = google.get("business_type") or ai.get("business_type", "")
 
@@ -250,6 +260,8 @@ class EnhancedScraperAgent(BaseAgent):
             "page_title": home.get('title', ''),
             "meta_description": home.get('description', ''),
             "pages_read": [{"url": p['url'], "kind": p['kind']} for p in pages],
+            "pages_blocked": list(crawler.blocked_urls),         # refused by the site: details may be missing
+            "articles_skipped": list(crawler.skipped_articles),  # blog posts found in menus, not read
             "read_by": read_by,    # "gemini", "gemma" or "basic" (no AI)
             "contact": self._extract_contact(pages, home['url']),
         }
@@ -392,6 +404,41 @@ class EnhancedScraperAgent(BaseAgent):
                 names.append(name.strip())
         return names
 
+    FOUNDER_ROLE = re.compile(r'\b(?:co-?founders?|founders?|founded by|started by|ceo|chief executive|'
+                              r'managing director|owner|proprietor)\b', re.I)
+
+    def _named_with_role(self, names: List[str], texts: List[str], window: int = 60) -> List[str]:
+        """Names that appear in the texts with a founder / CEO word close by (within `window` characters)."""
+        kept = []
+        for name in names:
+            for t in texts:
+                for m in re.finditer(re.escape(name), t, re.I):
+                    near = t[max(0, m.start() - window):m.end() + window]
+                    if self.FOUNDER_ROLE.search(near):
+                        kept.append(name)
+                        break
+                if name in kept:
+                    break
+        return kept
+
+    @staticmethod
+    def _full_names(names: List[str], other_names: List[str]) -> List[str]:
+        """Founder names always in full (first + last name). A short one ("Yogesh", "Yogesh P.") becomes
+        the full name from Google when it starts the same way ("Yogesh Patil"); if there is none, it is
+        dropped and Google's full names are used instead."""
+        def is_full(n):
+            return len([w for w in n.split() if len(w.strip('.')) > 1]) >= 2
+        result = []
+        for name in names:
+            if is_full(name):
+                full = name
+            else:
+                first = name.split()[0].lower() if name.split() else ''
+                full = next((o for o in other_names if is_full(o) and o.lower().split()[0] == first), None)
+            if full and full not in result:
+                result.append(full)
+        return result or [o for o in other_names if is_full(o)]
+
     @staticmethod
     def _text_without_quotes(soup) -> str:
         """Page text without testimonials, reviews, quotes, client logos, scripts and menus."""
@@ -420,12 +467,13 @@ class EnhancedScraperAgent(BaseAgent):
             r'\b([A-Z][a-z]{2,20}),\s*[A-Z]{2}\s+\d{5}\b',                                               # Austin, TX 78701
             r'\b([A-Z][a-z]{2,20})\s*,\s*(?:' + self.INDIAN_STATES + r')\b',                                 # Pune, Maharashtra
             r'\b([A-Z][a-z]{2,20})\s*,\s*India\b',                                                         # Pune, India
+            r'\b([A-Z][a-z]{2,20})\s+\d{3}\s?\d{3}\b',                                                    # Pune 411045
         ]
         for p in ordered:
-            for pattern in patterns:
-                m = re.search(pattern, p['text'])
-                if m:
-                    return m.group(1)
+            # The first address on the page is usually the main office ("Pune ..., then Nashik ...")
+            found = [m for pattern in patterns for m in [re.search(pattern, p['text'])] if m]
+            if found:
+                return min(found, key=lambda m: m.start()).group(1)
         return ''
 
     def _case_study_clients(self, client_pages: List[Dict]) -> List[str]:
@@ -775,6 +823,9 @@ class EnhancedScraperAgent(BaseAgent):
         r'\b(?:founded|established|incorporated|estd\.?|est\.)\s*(?:in|on|:|-)?\s*(?:[A-Z][a-z]+\s+)?(\d{4})\b',
         r'\b(?:year\s+of\s+(?:establishment|incorporation)|founding\s+year)\s*[:\-]?\s*(\d{4})\b',
         r'\b(\d{4})\s*[:\-]?\s*(?:company|we\s+were)?\s*(?:was\s+)?(?:founded|established|incorporated)\b',
+        # "Our story: It all started in 2015", "our journey began in 2015"
+        r'\bit\s+all\s+(?:started|began)\s+in\s+(\d{4})\b',
+        r'\bour\s+(?:journey|story)\s+(?:started|began)\s+in\s+(\d{4})\b',
     ]
     # Weaker hints: only used when the website and Wikidata give nothing clearer.
     # A bare "since 2010" is NOT used ("part of our business since 2010" is not a founding year).

@@ -3,6 +3,7 @@ import { autoTable } from 'jspdf-autotable';
 
 // Helpers to read the /api/compare response safely
 const companyName = (c) => c?.company || 'Unknown';
+const NOT_FOUND = 'Not found';   // PDF: what's shown for any fact that wasn't found
 const list = (items) => (items && items.length ? items.join(', ') : '—');
 
 const getParts = (result) => {
@@ -320,7 +321,7 @@ export const downloadComparisonPdf = (result) => {
     head: [['Company', 'Location', 'Size', 'Employees', 'Founded', 'Services', 'Tech']],
     body: all.map((c, i) => [
       `${clean(companyName(c))}${i === 0 ? '  (You)' : ''}`,
-      place(c.headquarters) || '-', sizeOf(c) || '-', employeesOf(c) || '-', foundedOf(c) || '-',
+      place(c.headquarters) || NOT_FOUND, sizeOf(c) || NOT_FOUND, employeesOf(c) || NOT_FOUND, foundedOf(c) || NOT_FOUND,
       String(names(c.services).length), String(names(c.tech_stack).length),
     ]),
     theme: 'plain',
@@ -417,7 +418,7 @@ export const downloadComparisonPdf = (result) => {
       font(8, 'normal', C.muted); text(label, x + 10, y + 9);
       // shrink long values to fit the box, then cut with "..." if still too long
       let size = 10.5;
-      let v = value || 'Unknown';
+      let v = value || NOT_FOUND;
       font(size, 'bold', value ? C.dark : C.faint);
       while (size > 8 && doc.getTextWidth(v) > fw - 20) { size -= 0.5; font(size, 'bold', value ? C.dark : C.faint); }
       if (doc.getTextWidth(v) > fw - 20) {
@@ -428,25 +429,30 @@ export const downloadComparisonPdf = (result) => {
     });
     y += 58;
 
+    // Every section is shown; anything the website / Google didn't give says "Not found"
+    const missing = () => para(NOT_FOUND, { size: 9.5, style: 'italic', color: C.faint, gap: 10 });
     const about = c.about || c.meta_description;
-    if (c.business_type || about) {
-      subheading('About');
-      if (c.business_type) para(c.business_type, { size: 9.5, style: 'italic', color: C.muted, gap: 4 });
-      if (about) para(about, { size: 10, gap: 10 });
-    }
+    subheading('About');
+    if (c.business_type) para(c.business_type, { size: 9.5, style: 'italic', color: C.muted, gap: 4 });
+    if (about) para(about, { size: 10, gap: 10 });
+    if (!c.business_type && !about) missing();
     subheading('Services', names(c.services).length);
-    chips(names(c.services), 'purple');
+    chips(names(c.services), 'purple', NOT_FOUND);
     subheading('Technologies', names(c.tech_stack).length);
-    chips(names(c.tech_stack), 'grey');
+    chips(names(c.tech_stack), 'grey', NOT_FOUND);
     const industries = names(c.industry);
-    if (industries.length) { subheading('Industries served', industries.length); chips(industries, 'grey'); }
+    subheading('Industries served', industries.length);
+    chips(industries, 'grey', NOT_FOUND);
     const clients = names(c.clients);
-    if (clients.length) { subheading('Clients', clients.length); chips(clients, 'green'); }
+    subheading('Clients', clients.length);
+    chips(clients, 'green', NOT_FOUND);
 
     const team = [...new Set([...names(c.founders).map((f) => `${f} (Founder)`), ...people(c.leadership)])];
-    if (team.length) { subheading('Founders & leadership'); para(team.join(',  '), { size: 9.5 }); }
+    subheading('Founders & leadership');
+    if (team.length) para(team.join(',  '), { size: 9.5 }); else missing();
 
     const { emails, phones, social } = contactOf(c);
+    if (!emails.length && !phones.length && !social.length) { subheading('Contact'); missing(); }
     if (emails.length || phones.length || social.length) {
       ensure(17 + (emails.length ? 17 : 0) + (phones.length ? 17 : 0) + social.length * 14);  // keep the block together
       subheading('Contact');

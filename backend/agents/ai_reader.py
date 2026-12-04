@@ -17,9 +17,9 @@ from typing import Dict, List, Optional, Tuple
 
 from . import llm_client
 
-FULL_TEXT_CHARS = 120_000    # ~30k tokens: fine for Gemini (250k tokens/minute)
+FULL_TEXT_CHARS = 600_000    # ~150k tokens: every page read whole, start to end (Gemini: 250k tokens/minute)
 SHORT_TEXT_CHARS = 24_000    # ~6k tokens: fits Gemma's 16k tokens/minute with room for the answer
-PAGE_CHARS = 8_000           # longest text used from one page
+PAGE_CHARS = 8_000           # longest text used from one page in the short (Gemma) version
 
 KIND_ORDER = ['home', 'services', 'products', 'about', 'industries', 'clients',
               'technology', 'team', 'careers', 'contact']
@@ -41,9 +41,9 @@ Return JSON only, exactly in this shape:
   "products": ["named products or platforms the company sells"],
   "clients": ["names of client companies or organisations it has worked for (not people, not technology vendors)"],
   "technologies": ["specific technologies, programming languages, frameworks, cloud platforms and tools it uses or offers"],
-  "industries": ["industries or sectors it serves"],
+  "industries": ["industries or sectors it serves, e.g. Healthcare, Real Estate, E-commerce (not customer sizes like startups, small businesses or enterprises)"],
   "founded_year": "4-digit year if stated, else null",
-  "founders": ["names of founders / CEO if stated"]
+  "founders": ["FULL names (first and last name) of founders / CEO if stated"]
 }}
 
 WEBSITE TEXT:
@@ -54,10 +54,12 @@ STOPWORDS = {'and', 'the', 'for', 'with', 'of', 'to', 'in', 'on', 'a', 'an', 'ou
              'service', 'solutions', 'solution', 'development', 'company', 'pvt', 'ltd', 'inc'}
 
 
-def build_site_text(pages: List[Dict], max_chars: int) -> str:
-    """Readable text of the pages, most important kinds first, each page capped."""
+def build_site_text(pages: List[Dict], max_chars: int, whole_pages: bool = False) -> str:
+    """Readable text of the pages, most important kinds first.
+    whole_pages: every page from start to end (sections near the bottom, like "Industries", are kept);
+    otherwise each page is capped so the short version fits."""
     ordered = sorted(pages, key=lambda p: KIND_ORDER.index(p['kind']) if p['kind'] in KIND_ORDER else 99)
-    per_page = max(min(PAGE_CHARS, max_chars // max(len(ordered), 1) * 2), 1500)
+    per_page = max_chars if whole_pages else max(min(PAGE_CHARS, max_chars // max(len(ordered), 1) * 2), 1500)
     chunks, total = [], 0
     for p in ordered:
         menu = [label for _, label in p.get('service_links', [])]
@@ -109,7 +111,7 @@ def read_company(pages: List[Dict], company_name: str, url: str) -> Tuple[Option
 
     answer, reader = None, "basic"
     if llm_client.reader_requests_left() > 0:
-        text = build_site_text(pages, FULL_TEXT_CHARS)
+        text = build_site_text(pages, FULL_TEXT_CHARS, whole_pages=True)
         answer = llm_client.ask_reader(PROMPT.format(name=company_name, url=url, text=text), max_output_tokens=3000)
         reader = "gemini"
     if not isinstance(answer, dict):

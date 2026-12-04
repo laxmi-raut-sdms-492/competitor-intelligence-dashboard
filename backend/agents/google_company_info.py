@@ -63,6 +63,12 @@ FOUNDER_PATTERNS = [
     r'\b[Ff]ounded\s+(?:(?:in|on)\s+[^.;]{1,30}?\s+)?by\s+' + NAMES,
     # "Bill Gates and Paul Allen started / established Microsoft"
     NAME + r'\s+(?:and|&)\s+' + NAME + r'\s+(?:started|established|founded|co-founded|launched)\b',
+    # People-profile sites: "Jane Doe - Chief Executive Officer & Founder at X", "Jane Doe | CEO|Founder at X"
+    NAME + r'\s*[-–|]\s*(?:Co-)?(?:Founder|CEO|Chief Executive Officer|Managing Director)\b',
+    # "Jane Doe is the Chief Executive Officer & Founder", "Jane Doe, based in Pune, is currently a CEO|Founder"
+    NAME + r',?(?:\s+based in [^.|]{1,40}?,)?\s+is\s+(?:currently\s+)?(?:a|an|the)\s+(?:Co-)?(?:Founder|CEO|Chief Executive Officer|Managing Director)\b',
+    # LinkedIn "About": "I'm Jane Doe, a passionate ... and the Co-founder & CEO of"
+    r"\bI'?m\s+" + NAME + r",[^.|]{0,80}?\b(?:Co-)?(?:[Ff]ounder|CEO)\b",
 ]
 HQ_PATTERNS = [
     r'\bHeadquarters?\s*(?i:address)?\s*[:,-]?\s*([A-Z0-9][^;|•·]{3,90})',
@@ -226,6 +232,11 @@ def lookup_company_info(company_name: str, url: str, city: str = '') -> Dict:
         info['employees_min'] = int(re.match(r'\d+', best).group(0))
 
     founders = find_founders(texts, company_name)
+    if not founders:
+        # Like the year: one more short search, only when the first ones named no founder
+        extra = usable_texts(search(f'"{company_name}" {where} founder OR "co-founder" OR CEO').get("organic", []))
+        texts.extend(extra)
+        founders = find_founders(extra, company_name)
     if founders:
         info['founders'] = founders
 

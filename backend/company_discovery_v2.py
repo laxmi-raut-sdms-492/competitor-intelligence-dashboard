@@ -406,27 +406,13 @@ class CompanyDiscoveryV2:
 
         return companies
     
-    # A rating with few reviews is pulled toward BASELINE_RATING; around
-    # REVIEWS_TO_TRUST reviews it counts about half, with many it counts fully.
-    # e.g. 5.0 from 1 review -> 4.1, 4.8 from 69 reviews -> 4.7
-    REVIEWS_TO_TRUST = 10
-    BASELINE_RATING = 4.0
-
     def _rank_companies(self, companies: List[Dict]) -> List[Dict]:
-        """Google Maps companies first, by rating adjusted for review count.
-        Then companies found only in search, in the order Google showed them."""
+        """Google Maps companies first, by star rating (highest first; same rating: more reviews first),
+        then Maps companies with no rating yet. Then companies found only in search, in Google's order."""
         on_maps = [c for c in companies if c['source'] == 'google_maps']
         not_on_maps = [c for c in companies if c['source'] != 'google_maps']
 
-        m, baseline = self.REVIEWS_TO_TRUST, self.BASELINE_RATING
-        for c in on_maps:
-            if c.get('rating') and c.get('reviews'):
-                c['adjusted_rating'] = round((c['reviews'] * c['rating'] + m * baseline) / (c['reviews'] + m), 2)
-            else:
-                c['adjusted_rating'] = None
-
-        # Rated companies first (best adjusted rating), then Maps companies with no rating yet
-        on_maps.sort(key=lambda c: (c['adjusted_rating'] is None, -(c['adjusted_rating'] or 0), -c['reviews']))
+        on_maps.sort(key=lambda c: (not c.get('rating'), -(c.get('rating') or 0), -(c.get('reviews') or 0)))
         not_on_maps.sort(key=lambda c: c.get('google_rank') or (999, 999))
 
         ranked = on_maps + not_on_maps

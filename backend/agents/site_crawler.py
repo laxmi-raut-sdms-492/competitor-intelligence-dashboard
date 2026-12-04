@@ -9,6 +9,20 @@ How pages are found:
 Only important pages are read (services, products, about, industries, case
 studies, clients, careers, team, contact). Blogs, news, legal pages, logins,
 files, etc. are skipped. Pages the site forbids in robots.txt are skipped.
+Blog articles linked from a menu (e.g. /how-to-hire-developers) are spotted by
+what the page says about itself (WordPress "single-post", BlogPosting / NewsArticle
+data) and skipped too, except case studies. og:type "article" is NOT used: SEO
+plugins put it on ordinary pages too.
+
+When the site refuses a page because of too many requests (429 / 503), it is tried
+once more after a short wait. Pages still refused are counted (blocked_urls), so
+the company page can say some details may be missing. After the first refusal the
+crawl slows down (one page at a time, SLOW_PAUSE apart); after STOP_AFTER_REFUSED
+refusals in a row it stops, instead of knocking on every remaining page.
+
+Reading order is a mix: one page of each kind first (services, about, industries,
+case studies...), then a second of each, and so on. So if a site cuts us off early,
+we still have the important kinds of pages, not only service pages.
 
 Limits per website: MAX_PAGES pages or TIME_BUDGET seconds, whichever comes first.
 
@@ -36,10 +50,36 @@ from bs4 import BeautifulSoup
 
 logger = logging.getLogger(__name__)
 
+# Live progress of each website being read, for loading screens (e.g. Compare):
+# start url -> {"read": pages read, "expected": best guess of the total, "stage": "reading" / "ai" / "done"}
+_progress: Dict[str, Dict] = {}
+_progress_lock = threading.Lock()
+
+
+def report_progress(url: str, **fields) -> None:
+    with _progress_lock:
+        _progress.setdefault(url, {"read": 0, "expected": 0, "stage": "reading"}).update(fields)
+
+
+def get_progress(url: str) -> Optional[Dict]:
+    with _progress_lock:
+        entry = _progress.get(url)
+        return dict(entry) if entry else None
+
+
+def clear_progress(url: str) -> None:
+    with _progress_lock:
+        _progress.pop(url, None)
+
 MAX_PAGES = 30
 TIME_BUDGET = 30      # seconds per website
 PAGE_TIMEOUT = 10     # seconds per page
 WORKERS = 4           # pages fetched at the same time (kept low to be polite)
+RETRY_WAIT = 3        # seconds to wait before asking again for a page refused with 429 / 503
+BLOCKED_STATUS = (401, 403, 429, 503)
+RETRY_STATUS = (429, 503)
+STOP_AFTER_REFUSED = 3   # refusals in a row: the site is blocking us, stop asking
+SLOW_PAUSE = 1.5         # after the first refusal: one page at a time, this many seconds apart
 USER_AGENT = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
               '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36')
 
@@ -307,6 +347,23 @@ def _is_skipped_path(url: str) -> bool:
             or any(p.endswith(('-policy', '-notice')) for p in parts))
 
 
+ARTICLE_SCHEMA = re.compile(r'"@type"\s*:\s*\[?\s*"(?:BlogPosting|NewsArticle)"')
+
+
+def is_blog_article(soup: BeautifulSoup) -> bool:
+    """True if the page says it is a blog post / news article.
+    WordPress marks the page type on <body>: "single-post" for a blog post, "page" for an ordinary page.
+    Other sites: BlogPosting / NewsArticle data. (og:type "article" and plain "Article" data are not
+    used: SEO plugins such as Rank Math put them on service pages too.)"""
+    body = soup.find('body')
+    classes = (body.get('class') or []) if body else []
+    if 'single-post' in classes:
+        return True
+    if 'page' in classes:
+        return False
+    return any(ARTICLE_SCHEMA.search(tag.string or '') for tag in soup.find_all('script', type='application/ld+json'))
+
+
 def clean_text(soup: BeautifulSoup) -> str:
     """Visible text only: scripts, styles and hidden code are removed first."""
     for tag in soup(['script', 'style', 'noscript', 'template', 'svg', 'iframe']):
@@ -317,6 +374,7 @@ def clean_text(soup: BeautifulSoup) -> str:
 class SiteCrawler:
     def __init__(self, start_url: str, log=print):
         self.start_url = start_url if urlparse(start_url).scheme else 'https://' + start_url
+        self.progress_key = start_url      # the address as given: loading screens look it up by this
         self.host = self._bare_host(urlparse(self.start_url).netloc)
         self.log = log
         self.session = requests.Session()
@@ -347,10 +405,12 @@ class SiteCrawler:
         """Read the website. Returns pages: {url, kind, title, description, soup, text}."""
         started = time.monotonic()
         self.deadline = started + TIME_BUDGET
+        self.blocked_urls: List[str] = []     # pages the site refused (too many requests / forbidden)
+        self.skipped_articles: List[str] = []  # blog articles found in menus, not read
         home = self._fetch(self.start_url)
         if not home:
             status = getattr(self, '_last_status', None)
-            if status in (401, 403, 429, 503):
+            if status in BLOCKED_STATUS:
                 raise SiteBlockedError(f"This website blocks automated reading (error {status})")
             return []
         if len(home['text']) < 3000 and BLOCK_PAGE.search(home['title'] + ' ' + home['text'][:1000]):
@@ -362,6 +422,7 @@ class SiteCrawler:
         # Only read the homepage's own language/region folder (or none): skips /pt-br/, /en-us/ copies
         self.home_folder = language_folder(home['url'])
         pages = [home]
+        report_progress(self.progress_key, read=1, expected=1, stage="reading")
         seen = {self._normalize(home['url']), self._normalize(self.start_url)}
         read_urls = {self._normalize(home['url'])}   # final addresses after redirects
 
@@ -373,20 +434,26 @@ class SiteCrawler:
             self._add_candidate(url, candidates, seen)
 
         pool = ThreadPoolExecutor(max_workers=WORKERS)
+        retried = set()
+        refused_in_a_row = 0
+        slow = False   # the site has refused a page: be gentler
         try:
-            running = {}
-            while len(pages) < MAX_PAGES and time.monotonic() - started < TIME_BUDGET:
+            running = {}   # future -> (url, kind)
+            while len(pages) < MAX_PAGES and time.monotonic() - started < TIME_BUDGET \
+                    and refused_in_a_row < STOP_AFTER_REFUSED:
                 # Start the most important pages first
-                while candidates and len(running) + len(pages) < MAX_PAGES and len(running) < WORKERS:
-                    taken = Counter([p['kind'] for p in pages] + list(running.values()))
+                while candidates and len(running) + len(pages) < MAX_PAGES \
+                        and len(running) < (1 if slow else WORKERS) and refused_in_a_row < STOP_AFTER_REFUSED:
+                    taken = Counter([p['kind'] for p in pages] + [k for _, k in running.values()])
                     def order(u):
+                        # a mix: the kind with the fewest pages so far goes next (one of each kind first)
                         kind = candidates[u]
                         over_quota = taken[kind] >= KIND_QUOTA.get(kind, 1)
-                        return (over_quota, KIND_PRIORITY[kind], u.count('/'), len(u))
+                        return (over_quota, taken[kind], KIND_PRIORITY[kind], u.count('/'), len(u))
                     url = min(candidates, key=order)
                     kind = candidates.pop(url)
                     seen.add(url)
-                    running[pool.submit(self._fetch, url)] = kind
+                    running[pool.submit(self._get, url, SLOW_PAUSE if slow else 0)] = (url, kind)
                 if not running:
                     break
                 remaining = TIME_BUDGET - (time.monotonic() - started)
@@ -394,9 +461,24 @@ class SiteCrawler:
                 if not done:
                     break
                 for future in done:
-                    kind = running.pop(future)
-                    page = future.result()
+                    url, kind = running.pop(future)
+                    page, status = future.result()
+                    if not page and status in BLOCKED_STATUS:
+                        slow = True
+                        time_left = TIME_BUDGET - (time.monotonic() - started)
+                        if status in RETRY_STATUS and url not in retried and time_left > RETRY_WAIT + PAGE_TIMEOUT / 2:
+                            retried.add(url)
+                            running[pool.submit(self._get, url, RETRY_WAIT)] = (url, kind)
+                        else:
+                            self.blocked_urls.append(url)
+                            refused_in_a_row += 1
+                        continue
+                    if page:
+                        refused_in_a_row = 0
                     if not page or not self._same_site(page['url']):
+                        continue
+                    if page.get('is_article') and kind != 'clients':   # a blog post, not a company page
+                        self.skipped_articles.append(page['url'])
                         continue
                     if page.get('lang') and page['lang'] != self.home_lang:
                         continue
@@ -407,6 +489,9 @@ class SiteCrawler:
                     seen.add(final_url)
                     page['kind'] = kind
                     pages.append(page)
+                    # Best guess of the total: pages read + loading + still waiting (max MAX_PAGES)
+                    report_progress(self.progress_key, read=len(pages),
+                                    expected=min(MAX_PAGES, len(pages) + len(running) + len(candidates)))
                     if kind == 'services':
                         self._add_service_links(page, candidates, seen)
                     # Important pages often link to sub-pages (e.g. each service)
@@ -415,9 +500,12 @@ class SiteCrawler:
             # Don't wait for pages still loading when time is up
             pool.shutdown(wait=False, cancel_futures=True)
 
+        report_progress(self.progress_key, read=len(pages), expected=len(pages))   # exact now
         rendered = sum(1 for p in pages if p.get('rendered'))
         self.log(f"Read {len(pages)} pages from {self.host} in {time.monotonic() - started:.1f}s"
-                 + (f" ({rendered} needed the hidden browser)" if rendered else ""))
+                 + (f" ({rendered} needed the hidden browser)" if rendered else "")
+                 + (f", skipped {len(self.skipped_articles)} blog articles" if self.skipped_articles else "")
+                 + (f", {len(self.blocked_urls)} pages refused by the site" if self.blocked_urls else ""))
         return pages
 
     # -------------------------------------------------------------- #
@@ -456,13 +544,21 @@ class SiteCrawler:
             self._add_candidate(urljoin(page['url'], href), candidates, seen)
 
     def _fetch(self, url: str) -> Optional[Dict]:
+        page, self._last_status = self._get(url)
+        return page
+
+    def _get(self, url: str, wait_first: float = 0) -> Tuple[Optional[Dict], Optional[int]]:
+        """(page or None, HTTP status). wait_first: pause before asking (a retry after 429 / 503)."""
+        if wait_first:
+            time.sleep(wait_first)
+        status = None
         try:
             resp = self.session.get(url, timeout=PAGE_TIMEOUT)
-            self._last_status = resp.status_code
+            status = resp.status_code
             if not resp.encoding or resp.encoding.lower() == 'iso-8859-1':
                 resp.encoding = resp.apparent_encoding or 'utf-8'   # avoids "â\x86\x92" instead of "→"
             if resp.status_code != 200 or 'html' not in resp.headers.get('Content-Type', 'text/html'):
-                return None
+                return None, status
             page = self._parse(resp.text, resp.url)
             # Nearly empty: the content is probably built by JavaScript, so use the hidden browser
             time_left = getattr(self, 'deadline', time.monotonic() + TIME_BUDGET) - time.monotonic()
@@ -472,10 +568,10 @@ class SiteCrawler:
                     browser_page = self._parse(*rendered)
                     if len(browser_page['text']) > len(page['text']):
                         browser_page['rendered'] = True
-                        return browser_page
-            return page
+                        return browser_page, status
+            return page, status
         except Exception:
-            return None
+            return None, status
 
     @staticmethod
     def _parse(html: str, url: str) -> Dict:
@@ -487,9 +583,10 @@ class SiteCrawler:
         link_soup = BeautifulSoup(html, 'html.parser')
         html_tag = soup.find('html')
         lang = (html_tag.get('lang') or '').split('-')[0].lower() if html_tag else ''
+        is_article = is_blog_article(soup)
         text = clean_text(soup)
         return {'url': url, 'title': title, 'description': description,
-                'lang': lang or None, 'soup': link_soup, 'text': text}
+                'lang': lang or None, 'soup': link_soup, 'text': text, 'is_article': is_article}
 
     def _load_robots(self, home_url: str):
         robots_url = urljoin(home_url, '/robots.txt')

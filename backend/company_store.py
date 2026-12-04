@@ -90,6 +90,19 @@ class SavedComparison(Base):
 _engine = None
 
 
+class GapFeedback(Base):
+    """Compare page, Fill suggestions: what YOU said about a single gap item, remembered per your website.
+    "have" = we already do this (counts as yours), "skip" = not interested (always goes to Ignore)."""
+    __tablename__ = "gap_feedback"
+    __table_args__ = (UniqueConstraint("site_key", "item_key"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    site_key: Mapped[str] = mapped_column(String(300), index=True)   # your website, e.g. "codevian.com"
+    item_key: Mapped[str] = mapped_column(String(300))               # lower-cased item name
+    item: Mapped[str] = mapped_column(String(300))                   # the name as shown
+    choice: Mapped[str] = mapped_column(String(10))                  # "have" / "skip"
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+
 def _get_engine():
     """Connect once and create the table if needed. Returns None if the database is unavailable."""
     global _engine
@@ -139,6 +152,12 @@ def _summary(row: AnalyzedCompany, industry_groups: Optional[Dict[str, str]] = N
     }
 
 
+def _worse_read(new: Dict, old: Dict) -> bool:
+    """True if the new read was cut short by the site and got much less than the saved one
+    (under 3/4 of its pages: 1 of 17 is worse, 16 of 17 is fine)."""
+    return bool(new.get("pages_blocked")) and len(new.get("pages_read") or []) < 0.75 * len(old.get("pages_read") or [])
+
+
 def save_companies(companies: List[Dict]) -> int:
     """Insert or update each analysed company. Returns how many were saved (0 if the DB is down)."""
     try:
@@ -153,6 +172,11 @@ def save_companies(companies: List[Dict]) -> int:
                 if row is None:
                     row = AnalyzedCompany(site_key=key)
                     session.add(row)
+                elif _worse_read(c, row.data or {}):
+                    # The site blocked this read and fewer pages were read than last time:
+                    # keep the earlier, fuller result instead of replacing it with less
+                    c["kept_previous"] = True
+                    continue
                 row.name = c.get("company") or key
                 row.url = c["url"]
                 row.data = c
@@ -459,3 +483,107 @@ def save_comparison(key: str, result: Dict) -> None:
             session.commit()
     except Exception as e:
         logger.warning(f"Could not save comparison: {e}")
+
+
+# ---------- Feedback on Fill suggestions (Compare page) ----------
+
+FEEDBACK_CHOICES = ("have", "skip")
+
+
+def _item_key(item: str) -> str:
+    return " ".join(str(item).lower().split())
+
+
+def get_gap_feedback(target_url: str) -> List[Dict]:
+    """[{item, choice}] for your website, oldest first."""
+    try:
+        engine = _get_engine()
+        with Session(engine) as session:
+            rows = session.scalars(select(GapFeedback).where(GapFeedback.site_key == site_key(target_url))
+                                   .order_by(GapFeedback.created_at)).all()
+            return [{"item": r.item, "choice": r.choice} for r in rows]
+    except Exception as e:
+        logger.warning(f"Could not read gap feedback: {e}")
+        return []
+
+
+def set_gap_feedback(target_url: str, item: str, choice: str) -> bool:
+    if choice not in FEEDBACK_CHOICES or not str(item).strip():
+        return False
+    try:
+        engine = _get_engine()
+        with Session(engine) as session:
+            key = site_key(target_url)
+            row = session.scalar(select(GapFeedback).where(GapFeedback.site_key == key,
+                                                          GapFeedback.item_key == _item_key(item)))
+            if row is None:
+                row = GapFeedback(site_key=key, item_key=_item_key(item))
+                session.add(row)
+            row.item, row.choice, row.created_at = str(item).strip(), choice, datetime.now()
+            session.commit()
+        return True
+    except Exception as e:
+        logger.warning(f"Could not save gap feedback: {e}")
+        return False
+
+
+def remove_gap_feedback(target_url: str, item: str) -> bool:
+    try:
+        engine = _get_engine()
+        with Session(engine) as session:
+            session.execute(delete(GapFeedback).where(GapFeedback.site_key == site_key(target_url),
+                                                      GapFeedback.item_key == _item_key(item)))
+            session.commit()
+        return True
+    except Exception as e:
+        logger.warning(f"Could not remove gap feedback: {e}")
+        return False
+
+
+SKIPPED_GROUP = "Not interested (your choice)"
+
+
+def apply_gap_feedback(result: Dict, feedback: List[Dict]) -> Dict:
+    """Apply your feedback to a comparison result (fresh or saved; the saved copy stays untouched):
+    - "have": no longer a gap: out of Fill and the missing lists, into the shared lists
+    - "skip": out of Fill, into one Ignore group "Not interested (your choice)"
+    The result gets "gap_feedback" (your full list) for the page's "marked items" list."""
+    result = json.loads(json.dumps(result, default=str))     # a copy
+    result["gap_feedback"] = feedback
+    choice = {_item_key(f["item"]): f["choice"] for f in feedback}
+    if not choice:
+        return result
+    comparison = result.get("comparison") or {}
+
+    for section, shared in (("service_comparison", "common_services"), ("technology_comparison", "common_technologies")):
+        part = comparison.get(section) or {}
+        missing = part.get("missing_from_target") or []
+        have = [m for m in missing if choice.get(_item_key(m)) == "have"]
+        part["missing_from_target"] = [m for m in missing if choice.get(_item_key(m)) != "have"]
+        if have:
+            part[shared] = list(part.get(shared) or []) + [h for h in have if h not in (part.get(shared) or [])]
+
+    strategy = comparison.get("strategy")
+    if isinstance(strategy, dict):
+        skipped = []
+        fill = []
+        for group in strategy.get("fill") or []:
+            items = group.get("items") or []
+            skipped += [i for i in items if choice.get(_item_key(i)) == "skip"]
+            left = [i for i in items if _item_key(i) not in choice]
+            if left or not items:
+                fill.append({**group, "items": left})
+        strategy["fill"] = fill
+        # Items marked "skip" never come back as gaps, even if another Fill group had them
+        ignore = [{**g, "items": [i for i in (g.get("items") or []) if choice.get(_item_key(i)) != "have"]}
+                  for g in strategy.get("ignore") or [] if g.get("title") != SKIPPED_GROUP]
+        in_ignore = {_item_key(i) for g in ignore for i in g.get("items") or []}
+        # Skipped items that are a gap in THIS comparison (not ones marked in other comparisons)
+        gaps_here = {_item_key(m) for sec in ("service_comparison", "technology_comparison")
+                     for m in (comparison.get(sec) or {}).get("missing_from_target") or []}
+        also = [f["item"] for f in feedback if f["choice"] == "skip" and _item_key(f["item"]) in gaps_here]
+        mine = [i for i in dict.fromkeys(skipped + also) if _item_key(i) not in in_ignore]
+        if mine:
+            ignore.append({"title": SKIPPED_GROUP, "why": "You marked these as not interested.", "items": mine})
+        strategy["ignore"] = ignore
+    return result

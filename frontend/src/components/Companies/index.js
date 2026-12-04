@@ -3,12 +3,12 @@
 //   2. List of every analysed company (saved in the database)
 //   3. Click a company -> full profile page with all its important information
 // No comparison happens here; that is the Compare tab's job.
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import useKept from '../../utils/keptState';
 import TechTypeChips, { byType } from '../common/TechTypeChips';
 import {
-  Alert, Avatar, Box, Button, Chip, CircularProgress, FormControl, Grid, IconButton, InputAdornment,
+  Alert, Autocomplete, Avatar, Box, Button, Chip, CircularProgress, FormControl, Grid, IconButton, InputAdornment,
   InputLabel, LinearProgress, Link, MenuItem, Paper, Select, Table, TableBody, TableCell, TableContainer,
   TableHead, TableRow, TableSortLabel, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography
 } from '@mui/material';
@@ -119,7 +119,7 @@ const ChipSection = ({ icon, title, items, color = '#6366f1', types }) => {
 
 // ---------- Full company page ----------
 
-const CompanyProfile = ({ companyId, onBack, onReanalyze, reanalyzing }) => {
+const CompanyProfile = ({ companyId, onBack, onReanalyze, reanalyzing, message, onCloseMessage }) => {
   const [company, setCompany] = useState(null);
   const [error, setError] = useState(null);
 
@@ -164,6 +164,11 @@ const CompanyProfile = ({ companyId, onBack, onReanalyze, reanalyzing }) => {
         </Button>
       </Box>
 
+      {/* Result of Re-analyze (e.g. "the website blocked us, the previous data was kept") */}
+      {message && !reanalyzing && (
+        <Alert severity={message.severity} onClose={onCloseMessage} sx={{ mb: 2, borderRadius: 3 }}>{message.text}</Alert>
+      )}
+
       {/* Header */}
       <Paper elevation={0} sx={{ ...card, mb: 3, background: 'linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%)', color: 'white', border: 'none' }}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
@@ -182,9 +187,18 @@ const CompanyProfile = ({ companyId, onBack, onReanalyze, reanalyzing }) => {
         </Typography>
         <Typography variant="caption" sx={{ display: 'block', mt: 1.5, opacity: 0.8 }}>
           Last analyzed {formatDate(company.updated_at)}
+          {d.pages_read?.length ? ` · ${d.pages_read.length} ${d.pages_read.length === 1 ? 'page' : 'pages'} read` : ''}
           {d.read_by && d.read_by !== 'basic' ? ' · read with AI' : ' · read without AI'}
         </Typography>
       </Paper>
+
+      {d.pages_blocked?.length > 0 && (
+        <Alert severity="warning" sx={{ mb: 3, borderRadius: 3 }}>
+          Only {d.pages_read?.length || 0} {d.pages_read?.length === 1 ? 'page was' : 'pages were'} read: the website
+          started refusing our requests (too many requests), so some details may be missing.
+          Try Re-analyze in a few minutes.
+        </Alert>
+      )}
 
       {/* Basic facts */}
       <Paper elevation={0} sx={{ ...card, mb: 3 }}>
@@ -516,6 +530,8 @@ const CompanyBrowser = ({ companies, onOpen, onDelete }) => {
 // onlyIds: company ids sent from the Dashboard (its filters); null = show every company
 // scrollToList: opened from the Dashboard's Competitors card, so jump down to the list
 const Companies = ({ onlyIds = null, scrollToList = false, onShowAll }) => {
+  const analyzeBoxRef = useRef(null);   // the URL box, scrolled to after "Analyze Selected"
+  const [urlDraft, setUrlDraft] = useState('');   // URL being typed, not yet a tag
   // Kept while switching tabs (cleared by a page refresh), see utils/keptState
   const [urls, setUrls] = useKept('companies.urls', '');
   const [loading, setLoading] = useKept('companies.loading', false);
@@ -567,8 +583,10 @@ const Companies = ({ onlyIds = null, scrollToList = false, onShowAll }) => {
       const reused = res.data.reused || 0;
       if (reused) parts.push(`${reused} of them ${reused === 1 ? 'was' : 'were'} analyzed in the last 7 days, so the saved data was used. Open the company and click Re-analyze for fresh data.`);
       if (failed.length) parts.push(`Could not read: ${failed.map(f => `${f.url} (${f.error || 'error'})`).join('; ')}.`);
-      if (ok && !res.data.saved) parts.push('They could not be saved: the database is not available.');
-      setMessage({ severity: failed.length || (ok && !res.data.saved) ? 'warning' : 'success', text: parts.join(' ') });
+      const kept = res.data.kept_previous || [];
+      if (kept.length) parts.push(`The website blocked us part-way this time (${kept.join(', ')}), so the previous, fuller data was kept. Try Re-analyze again later.`);
+      if (ok && !res.data.saved && !kept.length) parts.push('They could not be saved: the database is not available.');
+      setMessage({ severity: failed.length || kept.length || (ok && !res.data.saved) ? 'warning' : 'success', text: parts.join(' ') });
       await loadCompanies();
       return true;
     } catch (e) {
@@ -596,30 +614,58 @@ const Companies = ({ onlyIds = null, scrollToList = false, onShowAll }) => {
         onBack={() => { setOpenId(null); setMessage(null); }}
         onReanalyze={(url) => analyze(url, true)}
         reanalyzing={loading}
+        message={message}
+        onCloseMessage={() => setMessage(null)}
       />
     );
   }
 
   return (
     <Box>
-      {/* 1. Find companies */}
-      <CompanyDiscovery onUrlsSelect={(selected) => setUrls(selected)} />
+      {/* 1. Find companies: "Analyze Selected" fills the box below and scrolls down to it */}
+      <CompanyDiscovery onUrlsSelect={(selected) => {
+        setUrls(selected);
+        setTimeout(() => analyzeBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 50);
+      }} />
 
-      <Paper elevation={0} sx={{ ...card, mb: 3 }}>
+      <Paper ref={analyzeBoxRef} elevation={0} sx={{ ...card, mb: 3 }}>
         <Typography variant="subtitle1" sx={{ fontWeight: 600, mb: 0.5 }}>Company websites to analyze</Typography>
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>One URL per line</Typography>
-        <TextField
-          fullWidth multiline rows={3}
-          placeholder={'https://example.com\nhttps://another-company.com'}
-          value={urls}
-          onChange={(e) => setUrls(e.target.value)}
-          sx={{ '& .MuiOutlinedInput-root': { borderRadius: '12px', fontFamily: 'monospace', fontSize: '14px' } }}
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+          Type a URL and press Enter, or paste several at once. Click ✕ on a URL to remove it.
+        </Typography>
+        {/* Each URL is a tag. Kept as "one URL per line" text in `urls`, which analyze() reads */}
+        <Autocomplete
+          multiple freeSolo autoSelect
+          options={[]}
+          value={urls.split('\n').map(u => u.trim()).filter(Boolean)}
+          onChange={(_, list) => setUrls([...new Set(list.map(u => u.trim()).filter(Boolean))].join('\n'))}
+          inputValue={urlDraft}
+          onInputChange={(_, v) => {
+            // A paste (or typing a space / comma) with several URLs: turn each into a tag
+            const parts = v.split(/[\s,]+/);
+            if (parts.length > 1) {
+              const list = urls.split('\n').map(u => u.trim()).filter(Boolean);
+              setUrls([...new Set([...list, ...parts.slice(0, -1).filter(Boolean)])].join('\n'));
+              setUrlDraft(parts[parts.length - 1]);
+            } else {
+              setUrlDraft(v);
+            }
+          }}
+          renderInput={(params) => (
+            <TextField {...params} placeholder={urls.trim() ? 'Add another URL' : 'https://example.com'} />
+          )}
+          sx={{ '& .MuiOutlinedInput-root': { borderRadius: '12px', fontFamily: 'monospace', fontSize: '14px', minHeight: 96, alignItems: 'flex-start' } }}
         />
         <Box sx={{ display: 'flex', justifyContent: 'center', mt: 2.5 }}>
           <Button
             variant="contained"
             disabled={loading}
-            onClick={async () => { if (await analyze(urls)) setUrls(''); }}
+            onClick={async () => {
+              const text = [urls, urlDraft].map(u => u.trim()).filter(Boolean).join('\n');   // include a URL still being typed
+              setUrlDraft('');
+              if (await analyze(text)) setUrls('');
+              else setUrls(text);
+            }}
             sx={{ px: 5, py: 1.2, borderRadius: 2.5, fontWeight: 600, textTransform: 'none',
               background: 'linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%)' }}
           >

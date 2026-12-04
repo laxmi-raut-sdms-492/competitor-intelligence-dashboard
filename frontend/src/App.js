@@ -99,6 +99,7 @@ function App() {
   const [result, setResult] = useState(null);
   const [reports, setReports] = useState([]);
   const [activeTab, setActiveTab] = useState('market');
+  const [companiesVisit, setCompaniesVisit] = useState(0);   // bumped on each sidebar click, so Competitors opens on its main page
   // Opened from the Dashboard's Competitors card: { ids } (ids null = all companies); null = opened normally
   const [fromDashboard, setFromDashboard] = useState(null);
   const [mode, setMode] = useState(initialMode);
@@ -234,7 +235,7 @@ function App() {
                   key={tab}
                   whileHover={{ x: 4 }}
                   whileTap={{ scale: 0.98 }}
-                  onClick={() => { setActiveTab(tab); setFromDashboard(null); }}
+                  onClick={() => { setActiveTab(tab); setFromDashboard(null); if (tab === 'companies') setCompaniesVisit(v => v + 1); }}
                   style={{
                     width: '100%',
                     padding: '10px 16px',
@@ -337,7 +338,7 @@ function App() {
                   exit={{ opacity: 0, y: -10 }}
                   transition={{ duration: 0.3 }}
                 >
-                  <Companies onlyIds={fromDashboard?.ids || null} scrollToList={!!fromDashboard} onShowAll={() => setFromDashboard({ ids: null })} />
+                  <Companies key={companiesVisit} onlyIds={fromDashboard?.ids || null} scrollToList={!!fromDashboard} onShowAll={() => setFromDashboard({ ids: null })} />
                 </motion.div>
               )}
 

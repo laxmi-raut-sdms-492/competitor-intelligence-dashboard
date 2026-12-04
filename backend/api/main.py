@@ -18,6 +18,7 @@ from agents.base_agent import AgentOrchestrator
 from company_search import company_search
 from company_discovery_v2 import company_discovery
 import company_store
+import locations
 
 app = FastAPI(title="Competitor Intelligence Dashboard")
 
@@ -100,6 +101,8 @@ async def analyze(request: AnalyzeRequest):
             "status": "success",
             "report_id": report_id,
             "saved": saved,
+            # Re-reads the site cut short: the earlier, fuller data was kept
+            "kept_previous": [c.get("url") for c in cleaned if c.get("kept_previous")],
             "reused": len(reused),
             "results": results
         }
@@ -186,6 +189,15 @@ def search_companies(q: str):
         "companies": companies
     }
 
+@app.get("/api/locations")
+def location_suggestions(q: str = ""):
+    """Live place suggestions for the Location box (Photon). Empty list if the service is down."""
+    try:
+        return {"suggestions": locations.suggest(q)}
+    except Exception as e:
+        print(f"Location suggestions failed: {e}")
+        return {"suggestions": []}
+
 @app.post("/api/discover-companies-v2")
 def discover_companies_v2(request: DiscoverRequest):
     """Company discovery - synchronous version"""
@@ -240,8 +252,36 @@ def delete_report(report_id: str):
 from agents.comparison_agent import ComparisonAgent
 import traceback
 
-async def _no_step(step: str, text: str) -> None:
+async def _no_step(step: str, text: str, **extra) -> None:
     pass
+
+
+def _site_name(url: str) -> str:
+    from urllib.parse import urlparse
+    return urlparse(url if '://' in url else 'https://' + url).netloc.removeprefix('www.') or url
+
+
+async def _run_with_progress(job, urls: List[str], on_step) -> Dict:
+    """Run the reading workflow; meanwhile send each website's page progress twice a second
+    (see site_crawler.report_progress), so the loading screen can show "8 of ~17 pages"."""
+    from agents.site_crawler import get_progress, clear_progress
+    for u in urls:
+        clear_progress(u)
+    task = asyncio.create_task(job)
+    label = f"Reading {len(urls)} website{'s' if len(urls) != 1 else ''}"
+    last = None
+    while not task.done():
+        sites = []
+        for u in urls:
+            p = get_progress(u) or {"read": 0, "expected": 0, "stage": "reading"}
+            sites.append({"site": _site_name(u), **p})
+        if sites != last:
+            await on_step("reading", label, sites=sites)
+            last = sites
+        await asyncio.wait({task}, timeout=0.5)
+    for u in urls:
+        clear_progress(u)
+    return task.result()
 
 
 async def _compare(request: dict, on_step=_no_step) -> Dict:
@@ -261,7 +301,8 @@ async def _compare(request: dict, on_step=_no_step) -> Dict:
         saved = company_store.get_saved_comparison(key)
         if saved:
             await on_step("saved", "Found a saved result for these companies")
-            return {**saved, "from_saved": True}
+            return company_store.apply_gap_feedback({**saved, "from_saved": True},
+                                                    company_store.get_gap_feedback(target_url))
 
     # Websites analysed in the last 7 days come from the database; all others
     # (your company and the competitors) are read together, at the same time.
@@ -275,7 +316,7 @@ async def _compare(request: dict, on_step=_no_step) -> Dict:
             {"name": "scrape", "agent": "EnhancedScraperAgent", "input": {"urls": to_read}},
             {"name": "clean", "agent": "CleanerAgent", "depends_on": "EnhancedScraperAgent"}
         ]
-        results = await orchestrator.execute(workflow)
+        results = await _run_with_progress(orchestrator.execute(workflow), to_read, on_step)
         for c in results.get('CleanerAgent', {}).get('cleaned_data', []) or []:
             fresh[c.get("url")] = c
     else:
@@ -318,7 +359,26 @@ async def _compare(request: dict, on_step=_no_step) -> Dict:
     # Only save full AI results, so a run where the AI was busy is tried again next time
     if result["comparison"].get("ai") and result["comparison"].get("strategy"):
         company_store.save_comparison(key, result)
-    return result
+    # Your "we already do this" / "not interested" choices (saved copy stays as the AI made it)
+    return company_store.apply_gap_feedback(result, company_store.get_gap_feedback(target_url))
+
+
+# ---- Feedback on Fill suggestions (Compare page) ----
+
+class GapFeedbackRequest(BaseModel):
+    target_url: str
+    item: str
+    choice: Optional[str] = None     # "have" / "skip"; leave out to remove (undo)
+
+
+@app.post("/api/gap-feedback")
+def save_gap_feedback(request: GapFeedbackRequest):
+    """Remember (or, without choice, forget) what you said about one Fill item."""
+    ok = (company_store.set_gap_feedback(request.target_url, request.item, request.choice) if request.choice
+          else company_store.remove_gap_feedback(request.target_url, request.item))
+    if not ok:
+        raise HTTPException(500, "Could not save your choice (database unavailable?)")
+    return {"status": "ok", "gap_feedback": company_store.get_gap_feedback(request.target_url)}
 
 
 @app.post("/api/compare")
@@ -338,8 +398,8 @@ async def compare_companies_stream(request: dict):
     then {"done": <result>} at the end. The Compare page uses it to show progress."""
     queue: asyncio.Queue = asyncio.Queue()
 
-    async def on_step(step: str, text: str) -> None:
-        await queue.put({"step": step, "text": text})
+    async def on_step(step: str, text: str, **extra) -> None:
+        await queue.put({"step": step, "text": text, **extra})
 
     async def run():
         try:

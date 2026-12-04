@@ -2,10 +2,10 @@ import React, { useState } from 'react';
 import {
   Box, Paper, Typography, TextField, Button, Chip,
   Grid, Card, CardContent,
-  Alert, CircularProgress, Divider, Avatar, Container,
+  Alert, CircularProgress, LinearProgress, Divider, Avatar, Container,
   Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
   Badge, Fade, Grow, Zoom, Slide,
-  useTheme, alpha, Collapse, Snackbar, Tooltip
+  useTheme, alpha, Collapse, Snackbar, Tooltip, Menu, MenuItem, ListItemIcon, ListItemText
 } from '@mui/material';
 import {
   Compare as CompareIcon,
@@ -103,6 +103,33 @@ const Comparison = () => {
   const [openStrategy, setOpenStrategy] = useState({});   // which strategy titles are clicked open
   const [toast, setToast] = useState(null);
   const [step, setStep] = useState(null);          // {key, text}: the step running now
+  const [itemMenu, setItemMenu] = useState(null);  // {anchor, item}: a Fill item clicked
+  const [showMarked, setShowMarked] = useState(false);
+
+  // Your "we already do this" / "not interested" choice on one Fill item. Saved for your website;
+  // the comparison is then fetched again (from the saved copy, instant) with your choices applied.
+  const markItem = async (item, choice, { quiet = false } = {}) => {
+    try {
+      const res = await fetch('http://localhost:8000/api/gap-feedback', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target_url: targetUrl.trim(), item, choice }),
+      });
+      if (!res.ok) throw new Error((await res.json()).detail || `Server error (${res.status})`);
+      const again = await fetch('http://localhost:8000/api/compare', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target_url: targetUrl.trim(), competitor_urls: competitorUrls.split('\n').filter(u => u.trim()) }),
+      });
+      const data = await again.json();
+      if (again.ok && !data.error) setResult(data);
+      if (!quiet) {
+        setToast(choice
+          ? { severity: 'success', message: `"${item}" ${choice === 'have' ? 'marked as something you already do' : 'moved to Ignore'}`, undo: item }
+          : { severity: 'info', message: `"${item}" is back as a suggestion` });
+      }
+    } catch (err) {
+      setToast({ severity: 'error', message: `Could not save your choice: ${err.message}` });
+    }
+  };
 
   const handleDownload = () => {
     try {
@@ -160,7 +187,7 @@ const Comparison = () => {
           if (!line.trim()) continue;
           const event = JSON.parse(line);
           if (event.done) data = event.done;
-          else if (event.step) setStep({ key: event.step, text: event.text });
+          else if (event.step) setStep({ key: event.step, text: event.text, sites: event.sites });
         }
       }
 
@@ -249,6 +276,40 @@ const Comparison = () => {
                   </Typography>
                   {state === 'active' && step?.text && (
                     <Typography variant="body2" sx={{ color: 'var(--text-2)' }}>{step.text}…</Typography>
+                  )}
+                  {/* Reading: one line per website, "8 of ~17 pages" (the total is a guess until it's done) */}
+                  {state === 'active' && st.key === 'reading' && step?.sites?.length > 0 && (
+                    <Box sx={{ mt: 1.25, display: 'flex', flexDirection: 'column', gap: 1.25, minWidth: 300 }}>
+                      {step.sites.map(site => {
+                        const reading = site.stage === 'reading';
+                        const pct = site.stage === 'reading'
+                          ? (site.expected ? Math.min(100, (site.read / site.expected) * 100) : 0)
+                          : 100;
+                        const status = site.stage === 'failed' ? 'Could not read'
+                          : site.stage === 'done' ? `Done · ${site.read} pages`
+                          : site.stage === 'ai' ? `${site.read} pages read · reading with AI…`
+                          : site.read ? `${site.read} of ~${site.expected} pages` : 'Opening…';
+                        return (
+                          <Box key={site.site}>
+                            <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2 }}>
+                              <Typography variant="caption" sx={{ color: 'var(--text)', fontWeight: 600 }}>{site.site}</Typography>
+                              <Typography variant="caption" sx={{ color: site.stage === 'failed' ? '#dc2626' : 'var(--text-2)' }}>{status}</Typography>
+                            </Box>
+                            <LinearProgress
+                              variant={site.stage === 'ai' ? 'indeterminate' : 'determinate'} value={pct}
+                              sx={{ mt: 0.5, height: 6, borderRadius: 3, bgcolor: 'var(--border)',
+                                '& .MuiLinearProgress-bar': { borderRadius: 3,
+                                  bgcolor: site.stage === 'failed' ? '#dc2626' : site.stage === 'done' ? '#16a34a' : '#6366f1' } }}
+                            />
+                            {reading && site.read > 0 && (
+                              <Typography variant="caption" sx={{ color: 'var(--text-3)' }}>
+                                about {Math.max(site.expected - site.read, 0)} pages remaining
+                              </Typography>
+                            )}
+                          </Box>
+                        );
+                      })}
+                    </Box>
                   )}
                   {state === 'done' && st.key === 'reading' && step?.key !== 'saved' && (
                     <Typography variant="body2" sx={{ color: 'var(--text-3)' }}>Done</Typography>
@@ -1042,9 +1103,19 @@ const Comparison = () => {
                                     {count > 0 && (
                                       <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, mt: 1 }}>
                                         {rec.items.map((item, j) => (
-                                          <Chip key={j} label={item} sx={tagSx(col.color)} />
+                                          col.key === 'fill' ? (
+                                            <Tooltip key={j} title="Click: we already do this / not interested">
+                                              <Chip label={item} sx={{ ...tagSx(col.color), cursor: 'pointer' }}
+                                                onClick={(e) => setItemMenu({ anchor: e.currentTarget, item })} />
+                                            </Tooltip>
+                                          ) : <Chip key={j} label={item} sx={tagSx(col.color)} />
                                         ))}
                                       </Box>
+                                    )}
+                                    {col.key === 'fill' && count > 0 && (
+                                      <Typography variant="caption" sx={{ display: 'block', mt: 0.75, color: 'var(--text-3)' }}>
+                                        Click an item to mark it as something you already do, or not interested.
+                                      </Typography>
                                     )}
                                     {(rec.steps || []).length > 0 && (
                                       <Box sx={{ mt: 1.5 }}>
@@ -1065,6 +1136,29 @@ const Comparison = () => {
                       </Grid>
                     ))}
                   </Grid>
+
+                  {/* Items you marked (for this website), with Undo */}
+                  {(result.gap_feedback || []).length > 0 && (
+                    <Box sx={{ mt: 2 }}>
+                      <Button size="small" onClick={() => setShowMarked(v => !v)} sx={{ textTransform: 'none', color: 'var(--text-2)' }}
+                        endIcon={showMarked ? <ExpandLessIcon /> : <ExpandMoreIcon />}>
+                        {result.gap_feedback.length} {result.gap_feedback.length === 1 ? 'item' : 'items'} you marked
+                      </Button>
+                      <Collapse in={showMarked}>
+                        <Box sx={{ mt: 1, display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+                          {result.gap_feedback.map(f => (
+                            <Box key={f.item} sx={{ display: 'flex', alignItems: 'center', gap: 1.5, px: 1.5, py: 0.75, borderRadius: 2, border: '1px solid var(--border)', bgcolor: 'var(--surface)' }}>
+                              <Typography variant="body2" sx={{ fontWeight: 600, color: 'var(--text)', flex: 1 }}>{f.item}</Typography>
+                              <Typography variant="caption" sx={{ color: 'var(--text-3)' }}>
+                                {f.choice === 'have' ? 'We already do this' : 'Not interested'}
+                              </Typography>
+                              <Button size="small" onClick={() => markItem(f.item, null)} sx={{ textTransform: 'none' }}>Undo</Button>
+                            </Box>
+                          ))}
+                        </Box>
+                      </Collapse>
+                    </Box>
+                  )}
                 </>
               );
             })()}
@@ -1115,14 +1209,28 @@ const Comparison = () => {
         </Box>
       )}
 
+      <Menu anchorEl={itemMenu?.anchor} open={!!itemMenu} onClose={() => setItemMenu(null)}>
+        <MenuItem onClick={() => { markItem(itemMenu.item, 'have'); setItemMenu(null); }}>
+          <ListItemIcon><CheckCircleIcon fontSize="small" sx={{ color: '#16a34a' }} /></ListItemIcon>
+          <ListItemText primary="We already do this" secondary="Counts as yours, not a gap" />
+        </MenuItem>
+        <MenuItem onClick={() => { markItem(itemMenu.item, 'skip'); setItemMenu(null); }}>
+          <ListItemIcon><CancelIcon fontSize="small" sx={{ color: '#64748b' }} /></ListItemIcon>
+          <ListItemText primary="Not interested" secondary="Moves to Ignore for good" />
+        </MenuItem>
+      </Menu>
+
       <Snackbar
         open={!!toast}
-        autoHideDuration={4000}
+        autoHideDuration={toast?.undo ? 6000 : 4000}
         onClose={() => setToast(null)}
         anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
       >
         {toast ? (
-          <Alert severity={toast.severity} onClose={() => setToast(null)} variant="filled">
+          <Alert severity={toast.severity} onClose={() => setToast(null)} variant="filled"
+            action={toast.undo ? (
+              <Button color="inherit" size="small" onClick={() => { const item = toast.undo; setToast(null); markItem(item, null); }}>Undo</Button>
+            ) : undefined}>
             {toast.message}
           </Alert>
         ) : <span />}

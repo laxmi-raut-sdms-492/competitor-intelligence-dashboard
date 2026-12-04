@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  Box, Typography, TextField, Button, Chip, Paper,
+  Autocomplete, Box, Typography, TextField, Button, Chip, Paper,
   Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
   Checkbox, CircularProgress, Alert, Grid, InputAdornment, Tooltip
 } from '@mui/material';
@@ -21,9 +21,30 @@ const shortAddress = (address) => {
   return parts.slice(-2).join(', ');
 };
 
+// Live place suggestions (backend asks Photon / OpenStreetMap) after 2 letters and a short pause in typing
+const usePlaceSuggestions = (text) => {
+  const [places, setPlaces] = useState([]);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    const q = text.trim();
+    if (q.length < 2) { setPlaces([]); setBusy(false); return undefined; }
+    let stale = false;
+    setBusy(true);
+    const timer = setTimeout(() => {
+      axios.get(`${API_URL}/locations`, { params: { q } })
+        .then(res => { if (!stale) setPlaces((res.data.suggestions || []).map(p => p.label)); })
+        .catch(() => { if (!stale) setPlaces([]); })
+        .finally(() => { if (!stale) setBusy(false); });
+    }, 300);
+    return () => { stale = true; clearTimeout(timer); };
+  }, [text]);
+  return [places, busy];
+};
+
 const CompanyDiscovery = ({ onUrlsSelect }) => {
   // Kept while switching tabs (cleared by a page refresh), see utils/keptState
   const [location, setLocation] = useKept('discovery.location', '');
+  const [placeOptions, placesLoading] = usePlaceSuggestions(location);
   const [companyType, setCompanyType] = useKept('discovery.companyType', '');
   const [loading, setLoading] = useKept('discovery.loading', false);
   const [companies, setCompanies] = useKept('discovery.companies', []);
@@ -187,15 +208,36 @@ const CompanyDiscovery = ({ onUrlsSelect }) => {
 
       <Grid container spacing={2}>
         <Grid size={{ xs: 12, md: 5 }}>
-          <TextField
-            fullWidth
-            label="Location"
-            placeholder="e.g., Pune, Baner, Pune"
-            value={location}
-            onChange={(e) => setLocation(e.target.value)}
-            InputProps={{
-              startAdornment: <LocationOn sx={{ color: '#6366f1', mr: 1 }} />
-            }}
+          <Autocomplete
+            freeSolo
+            options={placeOptions}
+            filterOptions={(x) => x}
+            inputValue={location}
+            onInputChange={(_, v) => setLocation(v)}
+            loading={placesLoading}
+            loadingText="Finding places…"
+            noOptionsText="No places found"
+            renderInput={(params) => (
+              <TextField
+                {...params}
+                fullWidth
+                label="Location"
+                placeholder="e.g., Pune, Baner, Pune"
+                slotProps={{
+                  ...params.slotProps,
+                  input: {
+                    ...params.slotProps?.input,
+                    startAdornment: <LocationOn sx={{ color: '#6366f1', mr: 1 }} />,
+                    endAdornment: (
+                      <>
+                        {placesLoading && <CircularProgress size={16} sx={{ color: '#6366f1' }} />}
+                        {params.slotProps?.input?.endAdornment}
+                      </>
+                    ),
+                  },
+                }}
+              />
+            )}
           />
         </Grid>
         <Grid size={{ xs: 12, md: 5 }}>

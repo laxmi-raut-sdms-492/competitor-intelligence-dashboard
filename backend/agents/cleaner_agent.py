@@ -69,6 +69,8 @@ class CleanerAgent(BaseAgent):
                     "social_links": data.get("social_links", {}),
                     "contact": data.get("contact", {}),            # emails, phones, social links
                     "pages_read": data.get("pages_read", []),      # which website pages were read
+                    "pages_blocked": data.get("pages_blocked", []),  # pages the site refused to show
+                    "articles_skipped": data.get("articles_skipped", []),  # blog posts not read
                     "has_careers_page": data.get("careers_page", False)
                 }
                 cleaned.append(cleaned_item)
